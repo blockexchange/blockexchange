@@ -148,6 +148,20 @@ mtt.register("sync: upload, push, pull, conflicts and download", {
             assert_equal(get_remote_node(await, entry, p_local2), "default:cobble", "pushed after merge")
             assert_equal(get_remote_node(await, entry, p_remote), "default:glass", "remote node after push")
 
+            -- push before pull: the remote change to another node of the pushed part is not skipped by the fetch
+            local p_remote2 = vector.add(pos1, {x=0, y=6, z=0})
+            local p_local4 = vector.add(pos1, {x=0, y=7, z=0})
+            remote_change(await, token, entry, {x=0, y=0, z=0}, p_remote2, "default:glass")
+            set_local_node(entry, p_local4, "default:cobble")
+            await(sync.push(playername, entry))
+            plan = await(sync.fetch(entry))
+            assert_equal(#plan.parts, 1, "fetched parts after push with pending remote change")
+            _, err = await(sync.apply(playername, plan, "abort"))
+            if err then error("apply error: " .. tostring(err), 0) end
+            assert_equal(core.get_node(p_remote2).name, "default:glass", "remote node merged after push")
+            assert_equal(core.get_node(p_local4).name, "default:cobble", "pushed node kept")
+            assert_equal(sync.count_dirty(entry), 0, "dirty parts after merging the pushed part")
+
             -- conflict: same node changed on both sides
             local p_conflict = vector.add(pos1, {x=0, y=3, z=0})
             remote_change(await, token, entry, {x=0, y=0, z=0}, p_conflict, "default:glass")
