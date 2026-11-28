@@ -59,8 +59,10 @@ Synced regions keep a build in sync with a remote schematic: local changes are t
     by keeping the local or the remote version
   * **Unlink** removes the sync information, the build stays in the world
 
-Remote changes can be pulled automatically with `/bx_sync autopull <safe|mirror> [id]`
-(checked every `blockexchange.autopull_interval` seconds, default 60):
+Remote changes can be pulled automatically, set on the status page (**Auto-pull**, enabled by default for read-only
+downloads) or with `/bx_sync autopull <off|safe|mirror> [id]`.
+Synced regions are checked every `blockexchange.autopull_interval` seconds (default 60), **Check now** on the status
+page checks immediately:
 
 * **safe**: remote changes are merged as long as they don't conflict with local changes, on a conflict the auto-pull
   pauses until a manual pull (or push) resolved it

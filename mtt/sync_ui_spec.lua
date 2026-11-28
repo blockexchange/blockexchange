@@ -168,8 +168,8 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
                 expect("Upload selection", { btn_download = "Download" }),
                 expect("Download: Source", { source = username .. "/" .. schemaname, btn_next = "Next" }),
                 expect("Target: " .. core.pos_to_string(pos1_download), { btn_next = "Next" }),
-                expect("Download: Mode", { btn_next = "Next" }),
-                expect("synced, read-only", { btn_next = "Download" }),
+                expect("Pull remote changes automatically", { btn_next = "Next" }),
+                expect("synced, read-only, auto-pull: on", { btn_next = "Download" }),
                 expect("Download complete", { btn_close = "Close" })
             })
             ctx, err = await(sync_ui.show(playername))
@@ -177,6 +177,7 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             local entry2 = ctx.entry
             assert(entry2 and sync.get_at(pos1_download) == entry2, "no synced region after download")
             assert(entry2.owner == username)
+            assert(entry2.autopull == "safe", "auto-pull not enabled for the read-only download")
             local ok, msg = blockexchange.compare_area(pos1, pos2, pos1_download, pos2_download,
                 { check_param1 = false })
             if not ok then error("downloaded area does not match: " .. msg, 0) end
@@ -188,6 +189,16 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             })
             _, err = await(sync_ui.show_download(playername))
             restore(err)
+
+            -- auto-pull off through the status page (the pull dialog is tested manually)
+            player:set_pos(vector.add(pos1_download, 1))
+            _, restore = script_formspecs({
+                expect("Auto-pull:", { btn_autopull_off = "" }),
+                expect("Auto-pull: off", { btn_close = "Close" })
+            })
+            _, err = await(sync_ui.show(playername))
+            restore(err)
+            assert(entry2.autopull == nil, "auto-pull not disabled")
 
             -- pull dialog with a conflict, keep mine
             local p_remote = vector.add(pos1_download, {x=0, y=1, z=0})
@@ -210,6 +221,64 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             assert(core.get_node(p_conflict).name == "default:cobble", "local node not kept")
             assert(sync.is_dirty(entry2, {x=0, y=0, z=0}), "local change not dirty after pull")
 
+            -- auto-pull: enable safe mode, check now
+            _, restore = script_formspecs({
+                { btn_autopull_safe = "" },
+                expect("Check now", { btn_close = "Close" })
+            })
+            _, err = await(sync_ui.show(playername))
+            restore(err)
+            assert(entry2.autopull == "safe", "auto-pull not enabled")
+            -- let the first background check (triggered by enabling) finish
+            await(sync.autopull_check(entry2))
+
+            local p_auto = vector.add(pos1_download, {x=0, y=3, z=0})
+            remote_change(await, token, entry, vector.add(pos1, {x=0, y=3, z=0}), "default:glass")
+            _, restore = script_formspecs({
+                expect("1 parts newer", { btn_check = "Check now" }),
+                expect("Pulled 1 nodes in 1 parts", { btn_close = "Close" })
+            })
+            _, err = await(sync_ui.show(playername))
+            restore(err)
+            assert(core.get_node(p_auto).name == "default:glass", "remote change not auto-pulled")
+
+            -- auto-pull pauses on a conflict
+            local p_auto_conflict = vector.add(pos1_download, {x=0, y=4, z=0})
+            remote_change(await, token, entry, vector.add(pos1, {x=0, y=4, z=0}), "default:glass")
+            core.set_node(p_auto_conflict, { name = "default:wood" })
+            blockexchange.flush_sync_changes()
+            _, restore = script_formspecs({
+                { btn_check = "Check now" },
+                expect("Auto-pull paused: 1 conflicting nodes in 1 parts", { btn_close = "Close" })
+            })
+            _, err = await(sync_ui.show(playername))
+            restore(err)
+            assert(entry2.autopull_state == "conflict", "auto-pull not paused")
+            assert(core.get_node(p_auto_conflict).name == "default:wood", "local node changed on conflict")
+
+            -- mirror mode on a writable region needs a confirmation, resolves the conflict with the remote version
+            _, restore = script_formspecs({
+                function(fs)
+                    expect("[autopull paused]")(fs)
+                    return press_status_of(entry2.id)(fs)
+                end,
+                { btn_autopull_mirror = "" },
+                expect("local changes to the same nodes are overwritten", { btn_mirror = "Enable" }),
+                expect("Auto-pull: mirror", { btn_close = "Close" })
+            })
+            _, err = await(sync_ui.show_list(playername))
+            restore(err)
+            assert(entry2.autopull == "mirror" and entry2.autopull_state == nil, "mirror mode not enabled")
+            -- the background worker may already be running the check
+            await(sync.autopull_check(entry2))
+            assert(core.get_node(p_auto_conflict).name == "default:glass", "conflict not resolved by mirror")
+
+            local cmd = core.registered_chatcommands.bx_sync
+            local success, text = cmd.func(playername, "autopull bogus " .. entry2.id)
+            assert(not success and text:find("Usage", 1, true), "autopull usage")
+            success = cmd.func(playername, "autopull off " .. entry2.id)
+            assert(success and entry2.autopull == nil, "autopull command")
+
             -- region list and unlink through the status page
             player:set_pos({x=0, y=0, z=0})
             _, restore = script_formspecs({
@@ -223,11 +292,13 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             assert(sync.get(entry2.id) == nil, "wrong region unlinked")
             assert(sync.get(entry.id), "upload region removed")
             assert(#sync.list() == 1, "region not unlinked")
-            assert(core.get_node(p_conflict).name == "default:cobble", "build changed by unlink")
+            -- the player is away from the region, load the block before reading
+            core.load_area(p_conflict)
+            local unlinked_node = core.get_node(p_conflict).name
+            assert(unlinked_node == "default:cobble", "build changed by unlink: " .. unlinked_node)
 
             -- chat command
-            local cmd = core.registered_chatcommands.bx_sync
-            local success, text = cmd.func(playername, "list")
+            success, text = cmd.func(playername, "list")
             assert(success and text:find(entry.id, 1, true), "list command: " .. tostring(text))
             success = cmd.func(playername, "autosave on " .. entry.id)
             assert(success and entry.autosave, "autosave command")

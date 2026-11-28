@@ -204,7 +204,8 @@ end
 -- @param playername the player who gets the hud job
 -- @param pos1 the lower position to place the schematic at
 -- @param schema_uid the uid of the remote schematic
--- @param[opt] opts table with the optional fields owner (username of the schematic owner) and autosave
+-- @param[opt] opts table with the optional fields owner (username of the schematic owner), autosave
+--  and autopull ("safe" or "mirror")
 -- @return a promise resolving with { entry = <sync entry>, total_parts, schema }
 function sync.download(playername, pos1, schema_uid, opts)
 	opts = opts or {}
@@ -242,6 +243,7 @@ function sync.download(playername, pos1, schema_uid, opts)
 			pos2 = pos2,
 			playername = playername,
 			autosave = opts.autosave,
+			autopull = opts.autopull,
 			pulled_mtime = schema.mtime
 		})
 		for _, schemapart in ipairs(parts) do
