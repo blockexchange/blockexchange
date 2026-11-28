@@ -105,6 +105,7 @@ if blockexchange.is_online then
 	dofile(MP.."/provision.lua")
 	dofile(MP.."/sync/push.lua")
 	dofile(MP.."/sync/pull.lua")
+	dofile(MP.."/sync/autopull.lua")
 	dofile(MP.."/sync/transfer.lua")
 	dofile(MP.."/sync/ui.lua")
 	dofile(MP.."/commands/sync.lua")
@@ -149,4 +150,5 @@ if core.get_modpath("mtt") then
 	dofile(MP .. "/mtt/sync_part_spec.lua")
 	dofile(MP .. "/mtt/sync_spec.lua")
 	dofile(MP .. "/mtt/sync_ui_spec.lua")
+	dofile(MP .. "/mtt/sync_autopull_spec.lua")
 end

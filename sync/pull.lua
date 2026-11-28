@@ -180,6 +180,7 @@ function sync.apply(playername, plan, policy)
 			end
 
 			entry.pulled_mtime = plan.mtime
+			sync.clear_autopull_state(entry)
 			sync.save()
 			return stats
 		end)

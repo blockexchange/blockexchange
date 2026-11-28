@@ -7,11 +7,13 @@
 -- /bx_sync push [id]                       uploads the local changes
 -- /bx_sync pull [mine|theirs] [id]         downloads and merges the remote changes (aborts on conflicts by default)
 -- /bx_sync autosave <on|off> [id]          toggles the autosave of the region
+-- /bx_sync autopull <off|safe|mirror> [id] sets the automatic pulls of the region
 -- /bx_sync unlink [id]                     removes the sync information (the build stays)
 
 local sync = blockexchange.sync
 
-local usage = "Usage: /bx_sync [status|list|push|pull [mine|theirs]|autosave <on|off>|unlink] [id]"
+local params = "[status|list|push|pull [mine|theirs]|autosave <on|off>|autopull <off|safe|mirror>|unlink] [id]"
+local usage = "Usage: /bx_sync " .. params
 
 -- returns the entry with the given id or at the player position
 local function select_entry(playername, id)
@@ -36,6 +38,9 @@ local function format_entry(entry, playername)
 		" " .. core.pos_to_string(entry.pos1) .. " - " .. core.pos_to_string(entry.pos2) ..
 		" [" .. (sync.can_write(playername, entry) and "rw" or "ro") .. "]" ..
 		(entry.autosave and " [autosave]" or "") ..
+		(entry.autopull and (" [autopull: " .. entry.autopull ..
+			(entry.autopull_state and (", paused: " .. (entry.autopull_info or entry.autopull_state)) or "") ..
+			"]") or "") ..
 		(dirty_count > 0 and (" [" .. dirty_count .. " parts changed]") or "") ..
 		(entry.state ~= "ok" and (" [" .. entry.state .. "]") or "")
 end
@@ -121,6 +126,26 @@ function subcommands.autosave(playername, args)
 	return true, "Autosave of synced region '" .. entry.id .. "' " .. (entry.autosave and "enabled" or "disabled")
 end
 
+function subcommands.autopull(playername, args)
+	if not core.check_player_privs(playername, { blockexchange = true }) then
+		return false, "Required privs: blockexchange"
+	end
+	local value = table.remove(args, 1)
+	if value ~= "off" and not sync.is_autopull_mode(value) then
+		return false, "Usage: /bx_sync autopull <off|safe|mirror> [id]"
+	end
+	local entry, err = select_entry(playername, args[1])
+	if not entry then
+		return false, err
+	end
+	sync.set_autopull(entry, value ~= "off" and value or nil)
+	if value == "off" then
+		return true, "Auto-pull of synced region '" .. entry.id .. "' disabled"
+	end
+	return true, "Auto-pull of synced region '" .. entry.id .. "' enabled (" .. value .. ")" ..
+		(value == "mirror" and ", nodes changed locally and remotely are overwritten with the remote version" or "")
+end
+
 function subcommands.unlink(playername, args)
 	local entry, err = select_entry(playername, args[1])
 	if not entry then
@@ -135,7 +160,7 @@ function subcommands.unlink(playername, args)
 end
 
 Promise.register_chatcommand("bx_sync", {
-	params = "[status|list|push|pull [mine|theirs]|autosave <on|off>|unlink] [id]",
+	params = params,
 	description = "Synchronizes regions with the blockexchange (opens the ui without parameters)",
 	func = function(playername, param)
 		local args = (param or ""):split(" ")

@@ -110,6 +110,11 @@ function sync.push(playername, entry, opts)
 				if err then
 					error("stats update failed: " .. err, 0)
 				end
+
+				-- pushed nodes overwrite their remote counterparts: conflicts are resolved with the local version,
+				-- the next auto-pull check pauses again if conflicts remain in other parts
+				sync.clear_autopull_state(entry)
+				sync.save()
 			end
 
 			return stats
