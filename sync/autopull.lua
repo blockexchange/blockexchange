@@ -7,8 +7,10 @@
 --             pauses (entry.autopull_state = "conflict") until a manual pull or push resolved them
 --   "mirror"  remote changes are applied, nodes changed on both sides take the remote version
 --
--- the worker checks at most one entry per second (round-robin) and every entry at most once per
--- blockexchange.autopull_interval seconds, the check itself is a single request if nothing changed remotely.
+-- polling: every entry is checked at most once per blockexchange.autopull_interval seconds.
+-- with api version 1.3 and up the due entries are polled with a single request (schema mtimes batch),
+-- only entries with remote changes are checked individually. older servers get one request per entry.
+-- the individual checks run one per second.
 
 local sync = blockexchange.sync
 
@@ -22,6 +24,10 @@ local last_check = {}
 local backoff = {}
 -- entry.id -> promise of the running check
 local running = {}
+-- entry.id -> { changed = <true if the poll found remote changes, false if not known> }, checked one per tick
+local pending = {}
+-- true while a poll round is running
+local polling = false
 
 local function get_label(entry)
 	return "'" .. (entry.schema_name or entry.schema_uid) .. "' (" .. entry.id .. ")"
@@ -53,6 +59,7 @@ function sync.set_autopull(entry, mode)
 	entry.autopull_info = nil
 	last_check[entry.id] = nil
 	backoff[entry.id] = nil
+	pending[entry.id] = nil
 	sync.save()
 end
 
@@ -70,14 +77,18 @@ local function still_active(entry)
 	return sync.get(entry.id) == entry and sync.is_autopull_active(entry)
 end
 
-local function check(entry)
+local function check(entry, changed)
 	return Promise.async(function(await)
-		local newer, err = await(blockexchange.api.count_next_schemapart_by_mtime(entry.schema_uid,
-			entry.pulled_mtime))
-		if err then
-			error("error checking for remote changes: " .. err, 0)
-		elseif not newer or newer == 0 then
-			return { status = "up_to_date" }
+		local err
+		if not changed then
+			local newer
+			newer, err = await(blockexchange.api.count_next_schemapart_by_mtime(entry.schema_uid,
+				entry.pulled_mtime))
+			if err then
+				error("error checking for remote changes: " .. err, 0)
+			elseif not newer or newer == 0 then
+				return { status = "up_to_date" }
+			end
 		end
 
 		local plan
@@ -125,9 +136,10 @@ end
 --- checks the entry for remote changes and applies them according to its auto-pull mode
 -- concurrent calls for the same entry return the running check
 -- @param entry the sync entry
+-- @param[opt] changed true if the remote schema is known to be newer (skips the request to count the changes)
 -- @return a promise resolving with { status = "up_to_date" | "applied" | "paused" | "skipped",
 --  stats = <sync.apply() stats if applied>, analysis = <sync.analyze() result if paused> }
-function sync.autopull_check(entry)
+function sync.autopull_check(entry, changed)
 	if running[entry.id] then
 		return running[entry.id]
 	end
@@ -136,7 +148,8 @@ function sync.autopull_check(entry)
 	end
 
 	last_check[entry.id] = os.time()
-	local promise = check(entry):next(function(result)
+	pending[entry.id] = nil
+	local promise = check(entry, changed):next(function(result)
 		backoff[entry.id] = nil
 		return result
 	end, function(err)
@@ -156,8 +169,12 @@ function sync.autopull_check(entry)
 	return promise
 end
 
+local function is_idle(entry)
+	return sync.is_autopull_active(entry) and not running[entry.id] and not sync.get_busy(entry)
+end
+
 local function is_due(entry, now)
-	if not sync.is_autopull_active(entry) or running[entry.id] or sync.get_busy(entry) then
+	if not is_idle(entry) or pending[entry.id] then
 		return false
 	end
 	local b = backoff[entry.id]
@@ -168,14 +185,92 @@ local function is_due(entry, now)
 	return not last or now - last >= interval
 end
 
-local function worker()
-	local now = os.time()
+-- polls the mtimes of the entries with as few requests as possible, entries with remote changes
+-- (or an unknown schema, the individual check reports the error) are queued for an individual check
+local function poll_batch(entries)
+	return Promise.async(function(await)
+		local max = blockexchange.api.max_schema_mtimes
+		local uids, seen = {}, {}
+		for _, entry in ipairs(entries) do
+			if not seen[entry.schema_uid] then
+				seen[entry.schema_uid] = true
+				table.insert(uids, entry.schema_uid)
+			end
+		end
+
+		local mtimes = {}
+		for i = 1, #uids, max do
+			local result, err = await(blockexchange.api.get_schema_mtimes({ unpack(uids, i, math.min(#uids, i + max - 1)) }))
+			if err then
+				error(err, 0)
+			end
+			for uid, mtime in pairs(result) do
+				mtimes[uid] = mtime
+			end
+		end
+
+		for _, entry in ipairs(entries) do
+			local mtime = mtimes[entry.schema_uid]
+			if not mtime or mtime > entry.pulled_mtime then
+				pending[entry.id] = { changed = mtime ~= nil }
+			end
+		end
+	end)
+end
+
+-- starts a poll round for the due entries
+local function poll(now)
+	local due = {}
 	for _, entry in ipairs(sync.list_sorted()) do
 		if is_due(entry, now) then
-			-- one check per tick, errors are logged and backed off in sync.autopull_check()
-			sync.autopull_check(entry):catch(function() end)
-			break
+			table.insert(due, entry)
+			last_check[entry.id] = now
 		end
+	end
+	if #due == 0 then
+		return
+	end
+
+	polling = true
+	blockexchange.api.supports_schema_mtimes():next(function(supported)
+		if supported then
+			return poll_batch(due)
+		end
+		-- older server: one request per entry
+		for _, entry in ipairs(due) do
+			pending[entry.id] = { changed = false }
+		end
+	end):catch(function(err)
+		-- the entries are polled again after the interval
+		blockexchange.log("error", "auto-pull poll failed for " .. #due .. " sync entries: " .. tostring(err))
+	end):finally(function()
+		polling = false
+	end)
+end
+
+-- runs the check of one pending entry
+local function check_pending()
+	for _, entry in ipairs(sync.list_sorted()) do
+		local p = pending[entry.id]
+		if p and is_idle(entry) then
+			-- errors are logged and backed off in sync.autopull_check()
+			sync.autopull_check(entry, p.changed):catch(function() end)
+			return
+		end
+	end
+	-- drop entries that are gone, disabled or paused meanwhile
+	for id in pairs(pending) do
+		local entry = sync.get(id)
+		if not entry or not sync.is_autopull_active(entry) then
+			pending[id] = nil
+		end
+	end
+end
+
+local function worker()
+	check_pending()
+	if not polling then
+		poll(os.time())
 	end
 	core.after(1, worker)
 end

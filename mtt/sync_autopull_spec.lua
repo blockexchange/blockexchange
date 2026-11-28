@@ -163,6 +163,60 @@ mtt.register("sync: automatic pulls", {
             sync.set_autopull(entry, nil)
             assert_equal(check(await, entry).status, "skipped", "status when disabled")
 
+            -- schema mtimes batch (api version 1.3)
+            local supported = await(blockexchange.api.supports_schema_mtimes())
+            if supported then
+                local unknown_uid = "00000000-0000-0000-0000-000000000000"
+                local mtimes
+                mtimes, err = await(blockexchange.api.get_schema_mtimes({ entry.schema_uid, unknown_uid }))
+                if err then error("get_schema_mtimes error: " .. tostring(err), 0) end
+                local schema = await(blockexchange.api.get_schema_by_uid(entry.schema_uid))
+                assert_equal(mtimes[entry.schema_uid], schema.mtime, "batch mtime")
+                assert_equal(mtimes[unknown_uid], nil, "batch mtime of unknown schema")
+            else
+                core.log("warning", "[sync_autopull_spec] server without schema mtimes batch, live call not tested")
+            end
+
+            -- worker with (stubbed) batch polling: only entries with a newer schema mtime are checked
+            local api = blockexchange.api
+            local old_supports, old_get_mtimes = api.supports_schema_mtimes, api.get_schema_mtimes
+            local batch_mtime
+            local batch_calls = 0
+            api.supports_schema_mtimes = function() return Promise.resolve(true) end
+            api.get_schema_mtimes = function(uids)
+                batch_calls = batch_calls + 1
+                local stub_mtimes = {}
+                for _, uid in ipairs(uids) do
+                    stub_mtimes[uid] = batch_mtime
+                end
+                return Promise.resolve(stub_mtimes)
+            end
+            -- no pcall (yielding across it needs luajit): record the observations, restore the stubs, then assert
+            local p_batch = vector.add(pos1, {x=7, y=0, z=0})
+            remote_change(await, token, entry, origin, p_batch, "default:glass")
+
+            -- batch reports no change: the remote change is not pulled
+            batch_mtime = entry.pulled_mtime
+            sync.set_autopull(entry, "safe")
+            await(Promise.after(3))
+            local calls_unchanged = batch_calls
+            local node_unchanged = get_node(p_batch).name
+
+            -- batch reports a change: the entry is checked and pulled
+            batch_mtime = entry.pulled_mtime + 1
+            sync.set_autopull(entry, "safe")
+            local waited_batch = 0
+            while (get_node(p_batch).name ~= "default:glass" or sync.get_busy(entry)) and waited_batch <= 15 do
+                await(Promise.after(0.5))
+                waited_batch = waited_batch + 0.5
+            end
+            sync.set_autopull(entry, nil)
+            api.supports_schema_mtimes, api.get_schema_mtimes = old_supports, old_get_mtimes
+
+            assert(calls_unchanged >= 1, "batch not polled")
+            assert_equal(node_unchanged, "air", "pulled although the batch reported no change")
+            assert_equal(get_node(p_batch).name, "default:glass", "not pulled after the batch reported a change")
+
             sync.clear()
         end):next(function()
             callback()
