@@ -110,15 +110,19 @@ mtt.register("sync: upload, push, pull, conflicts and download", {
             assert_equal(stats.created, 1, "created parts")
             assert_equal(get_remote_node(await, entry, p_new), "default:dirt", "remote node in new part")
 
-            -- own changes come back on the next pull without changing anything
+            -- own changes are skipped on the next pull, the pulled mtime catches up
             local plan
             plan, err = await(sync.fetch(entry))
             if err then error("fetch error: " .. tostring(err), 0) end
-            assert(#plan.parts >= 1)
+            assert_equal(#plan.parts, 0, "fetched parts of own changes")
+            assert(plan.skipped >= 2, "skipped own parts: " .. tostring(plan.skipped))
             local analysis = sync.analyze(plan)
             assert_equal(analysis.remote_nodes, 0, "remote nodes of own changes")
             stats = await(sync.apply(playername, plan, "abort"))
             assert_equal(stats.parts, 0, "written parts of own changes")
+            assert_equal(entry.pulled_mtime, plan.mtime, "pulled mtime after own changes")
+            plan = await(sync.fetch(entry))
+            assert_equal(plan.skipped, 0, "skipped parts after catching up")
 
             -- concurrent changes to different nodes of the same part are merged
             local p_remote = vector.add(pos1, {x=0, y=1, z=0})
@@ -130,7 +134,8 @@ mtt.register("sync: upload, push, pull, conflicts and download", {
             analysis = sync.analyze(plan)
             assert_equal(analysis.changed_parts, 1, "changed parts")
             assert_equal(analysis.conflicts, 0, "conflicts")
-            stats, err = await(sync.apply(playername, plan, "abort"))
+            -- without playername: no hud job (background pull)
+            stats, err = await(sync.apply(nil, plan, "abort"))
             if err then error("apply error: " .. tostring(err), 0) end
             assert_equal(stats.remote_nodes, 1, "applied remote nodes")
             assert_equal(core.get_node(p_remote).name, "default:glass", "merged remote node")
