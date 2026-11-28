@@ -6,6 +6,7 @@
 -- the local part becomes the new baseline: remote changes to other nodes of the same part
 -- still differ from it and get merged on the next pull (the baseline keeps the remote mtime only if the patched
 -- remote part is identical, see sync.fetch).
+-- remote parts exceeding the synced region (older schematics) are replaced as a whole with the clipped local part.
 
 local sync = blockexchange.sync
 local part = sync.part
@@ -53,6 +54,10 @@ function sync.push(playername, entry, opts)
 				local loc = part.from_serialized(data)
 				local baseline = sync.get_baseline(entry, offset)
 				local base = baseline and part.from_schemapart(baseline) or part.air(loc.size)
+				-- remote parts of older schematics can exceed the synced region at the upper edges:
+				-- the patchfilter is indexed by the remote layout, such parts are replaced as a whole
+				local replace = baseline ~= nil and not vector.equals(base.size, loc.size)
+				base = part.fit(base, loc.size)
 				local filter, changed = part.diff(base, loc)
 
 				if changed == 0 then
@@ -61,16 +66,19 @@ function sync.push(playername, entry, opts)
 					local schemapart = await(blockexchange.create_schemapart(data, offset, entry.schema_uid))
 
 					local result, err
-					if baseline then
+					if baseline and not replace then
 						result, err = await(blockexchange.api.patch_schemapart(token, schemapart, filter))
 						if not err and not result then
 							-- part vanished remotely, create it
 							baseline = nil
 						end
 					end
-					if not err and not baseline then
+					if not err and (replace or not baseline) then
+						-- creates the part or replaces an existing one
 						result, err = await(blockexchange.api.create_schemapart(token, schemapart))
-						stats.created = stats.created + 1
+						if not baseline then
+							stats.created = stats.created + 1
+						end
 					end
 
 					if err then
@@ -78,10 +86,11 @@ function sync.push(playername, entry, opts)
 					end
 
 					-- the mtime marks the baseline as identical to the remote part (skipped by sync.fetch),
-					-- a patched part with remote changes to other nodes has to be merged on the next pull
+					-- a patched part with remote changes to other nodes has to be merged on the next pull.
+					-- created and replaced parts are identical to the local part
 					schemapart.mtime = nil
-					if result and (not baseline or
-						select(2, part.diff(part.from_schemapart(result), loc)) == 0) then
+					if result and (not baseline or replace or
+						select(2, part.diff(part.from_schemapart(result, loc.size), loc)) == 0) then
 						schemapart.mtime = result.mtime
 					end
 					sync.set_baseline(entry, schemapart)

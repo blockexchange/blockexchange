@@ -41,6 +41,45 @@ mtt.register("sync part: index and position", function(callback)
     callback()
 end)
 
+mtt.register("sync part: fit", function(callback)
+    local s = {x=3, y=4, z=5}
+    local p = part.air(s)
+    for i = 1, p.count do
+        p.names[i] = "n" .. i
+        p.param2[i] = i % 256
+    end
+    local inside = part.get_index(s, {x=1, y=2, z=3})
+    local outside = part.get_index(s, {x=1, y=2, z=4})
+    p.meta[inside] = { fields = { a = "1" } }
+    p.meta[outside] = { fields = { b = "2" } }
+    p.timers[inside] = { timeout = 2, elapsed = 0 }
+
+    -- same size: unchanged
+    assert(part.fit(p, s) == p)
+
+    -- smaller: nodes at the upper edges are dropped, the layout follows the new size
+    local small = {x=2, y=3, z=4}
+    local f = part.fit(p, small)
+    assert(vector.equals(f.size, small) and f.count == 24)
+    for i = 1, f.count do
+        local pos = part.get_pos(small, i)
+        local j = part.get_index(s, pos)
+        assert(f.names[i] == p.names[j] and f.param2[i] == p.param2[j])
+    end
+    local i = part.get_index(small, {x=1, y=2, z=3})
+    assert(f.meta[i].fields.a == "1" and f.timers[i].timeout == 2)
+    local count = 0
+    for _ in pairs(f.meta) do count = count + 1 end
+    assert(count == 1, "metadata outside the new size not dropped")
+
+    -- larger: new nodes are air
+    local large = {x=3, y=4, z=6}
+    f = part.fit(p, large)
+    assert(f.names[part.get_index(large, {x=2, y=3, z=4})] == p.names[p.count])
+    assert(f.names[part.get_index(large, {x=2, y=3, z=5})] == "air")
+    callback()
+end)
+
 mtt.register("sync part: diff", function(callback)
     local base = create({"default:stone", "default:dirt"}, {
         meta = { [3] = { fields = { a = "1" }, inventory = {} } }

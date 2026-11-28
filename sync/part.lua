@@ -79,8 +79,42 @@ function part.air(size)
 	return p
 end
 
+--- returns a copy of the part with the given size, anchored at the lower corner
+-- nodes outside the new size are dropped, new nodes are air
+-- @param p the part
+-- @param size the new size
+-- @return the part itself if the size is already the same
+function part.fit(p, size)
+	if vector.equals(p.size, size) then
+		return p
+	end
+
+	local result = part.air(size)
+	local max_x = math.min(p.size.x, size.x) - 1
+	local max_y = math.min(p.size.y, size.y) - 1
+	local max_z = math.min(p.size.z, size.z) - 1
+	for x = 0, max_x do
+		for y = 0, max_y do
+			for z = 0, max_z do
+				local pos = { x = x, y = y, z = z }
+				local i = part.get_index(p.size, pos)
+				local j = part.get_index(size, pos)
+				result.names[j] = p.names[i]
+				result.param1[j] = p.param1[i]
+				result.param2[j] = p.param2[i]
+				result.meta[j] = p.meta[i]
+				result.timers[j] = p.timers[i]
+			end
+		end
+	end
+	return result
+end
+
 --- decodes a compressed schemapart (as exchanged with the server)
-function part.from_schemapart(schemapart)
+-- @param schemapart the schemapart
+-- @param[opt] size the expected part size, the decoded part is fitted to it (see part.fit).
+--  remote parts of some older schematics exceed the schema size at the upper edges.
+function part.from_schemapart(schemapart, size)
 	local data, metadata = blockexchange.unpack_schemapart(schemapart)
 	local p = new_part(metadata.size)
 
@@ -102,6 +136,10 @@ function part.from_schemapart(schemapart)
 	local md = metadata.metadata or {}
 	p.meta = index_metadata(p.size, md.meta)
 	p.timers = index_metadata(p.size, md.timers)
+
+	if size then
+		p = part.fit(p, size)
+	end
 	return p
 end
 

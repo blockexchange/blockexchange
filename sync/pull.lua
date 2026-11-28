@@ -30,9 +30,10 @@ local function merge_part(entry, schemapart, policy)
 	local pos1, pos2 = sync.get_part_bounds(entry, offset)
 
 	local loc = part.from_serialized(blockexchange.serialize_part(pos1, pos2))
-	local remote = part.from_schemapart(schemapart)
+	-- remote parts can exceed the synced region (older schematics), only the nodes inside it are merged
+	local remote = part.from_schemapart(schemapart, loc.size)
 	local baseline = sync.get_baseline(entry, offset)
-	local base = baseline and part.from_schemapart(baseline) or part.air(loc.size)
+	local base = baseline and part.from_schemapart(baseline, loc.size) or part.air(loc.size)
 
 	local merged, stats = part.merge(base, loc, remote, policy)
 	return merged, stats, loc, pos1

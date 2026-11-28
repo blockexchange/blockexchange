@@ -149,6 +149,7 @@ if core.get_modpath("mtt") then
 	dofile(MP .. "/mtt/sync_store_spec.lua")
 	dofile(MP .. "/mtt/sync_part_spec.lua")
 	dofile(MP .. "/mtt/sync_spec.lua")
+	dofile(MP .. "/mtt/sync_size_mismatch_spec.lua")
 	dofile(MP .. "/mtt/sync_ui_spec.lua")
 	dofile(MP .. "/mtt/sync_autopull_spec.lua")
 end
