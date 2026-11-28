@@ -849,7 +849,8 @@ local function get_status_action(playername, entry, fields, perm, remote)
 		return function(aw) return push_flow(playername, entry, remote.newer, aw) end
 	elseif fields.btn_check and perm.can_pull and idle and sync.is_autopull_active(entry) then
 		return function(aw)
-			local result, e = aw(sync.autopull_check(entry))
+			-- the result is shown and sent to the chat by run_status_action, no auto-pull notification
+			local result, e = aw(sync.autopull_check(entry, { quiet = true }))
 			if e then error(e, 0) end
 			return format_check_result(entry, result)
 		end

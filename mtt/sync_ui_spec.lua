@@ -19,6 +19,33 @@ local function get_node(pos)
     return core.get_node(pos)
 end
 
+-- records the chat messages sent to the player
+-- @return the list of messages and a restore function
+local function capture_chat(name)
+    local old_send = core.chat_send_player
+    local messages = {}
+    core.chat_send_player = function(to, msg)
+        if to == name then
+            table.insert(messages, msg)
+        end
+        return old_send(to, msg)
+    end
+    return messages, function()
+        core.chat_send_player = old_send
+    end
+end
+
+-- returns the number of messages containing the (plain) text
+local function count_messages(messages, text)
+    local count = 0
+    for _, msg in ipairs(messages) do
+        if msg:find(text, 1, true) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
 -- replaces Promise.formspec with scripted responses
 -- @param responses list of fields tables or functions(formspec) -> fields
 -- @return the list of shown formspecs and a restore function
@@ -241,25 +268,34 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
 
             local p_auto = vector.add(pos1_download, {x=0, y=3, z=0})
             remote_change(await, token, entry, vector.add(pos1, {x=0, y=3, z=0}), "default:glass")
+            -- the result goes to the chat once (status page), without the auto-pull notification
+            local messages, restore_chat = capture_chat(playername)
             _, restore = script_formspecs({
                 expect("1 parts newer", { btn_check = "Check now" }),
                 expect("Pulled 1 nodes in 1 parts", { btn_close = "Close" })
             })
             _, err = await(sync_ui.show(playername))
+            restore_chat()
             restore(err)
             assert(get_node(p_auto).name == "default:glass", "remote change not auto-pulled")
+            assert(#messages == 1 and count_messages(messages, "Pulled 1 nodes in 1 parts") == 1,
+                "chat messages of check now: " .. dump(messages))
 
             -- auto-pull pauses on a conflict
             local p_auto_conflict = vector.add(pos1_download, {x=0, y=4, z=0})
             remote_change(await, token, entry, vector.add(pos1, {x=0, y=4, z=0}), "default:glass")
             core.set_node(p_auto_conflict, { name = "default:wood" })
             blockexchange.flush_sync_changes()
+            messages, restore_chat = capture_chat(playername)
             _, restore = script_formspecs({
                 { btn_check = "Check now" },
                 expect("Auto-pull paused: 1 conflicting nodes in 1 parts", { btn_close = "Close" })
             })
             _, err = await(sync_ui.show(playername))
+            restore_chat()
             restore(err)
+            assert(#messages == 1 and count_messages(messages, "Auto-pull paused") == 1,
+                "chat messages of check now with conflict: " .. dump(messages))
             assert(entry2.autopull_state == "conflict", "auto-pull not paused")
             assert(get_node(p_auto_conflict).name == "default:wood", "local node changed on conflict")
 
@@ -276,8 +312,12 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             _, err = await(sync_ui.show_list(playername))
             restore(err)
             assert(entry2.autopull == "mirror" and entry2.autopull_state == nil, "mirror mode not enabled")
-            -- the background worker may already be running the check
+            -- the background worker may already be running the check, either way the player gets one notification
+            messages, restore_chat = capture_chat(playername)
             local mirror_result = await(sync.autopull_check(entry2))
+            restore_chat()
+            assert(count_messages(messages, "Auto-pulled 1 changed nodes") == 1,
+                "auto-pull notifications: " .. dump(messages))
             local mirror_node = get_node(p_auto_conflict).name
             assert(mirror_node == "default:glass", "conflict not resolved by mirror: " .. mirror_node ..
                 " (check: " .. tostring(mirror_result and mirror_result.status) .. ")")

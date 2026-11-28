@@ -22,7 +22,7 @@ local modes = { safe = true, mirror = true }
 local last_check = {}
 -- entry.id -> { failures = <consecutive failures>, next_attempt = <os.time()> }
 local backoff = {}
--- entry.id -> promise of the running check
+-- entry.id -> { promise = <promise of the running check>, quiet = <true to skip the chat notifications> }
 local running = {}
 -- entry.id -> { changed = <true if the poll found remote changes, false if not known> }, checked one per tick
 local pending = {}
@@ -33,8 +33,9 @@ local function get_label(entry)
 	return "'" .. (entry.schema_name or entry.schema_uid) .. "' (" .. entry.id .. ")"
 end
 
-local function notify(entry, msg)
-	if entry.playername and core.get_player_by_name(entry.playername) then
+-- sends a chat message to the player of the entry, unless the caller of the check reports the result itself
+local function notify(run, entry, msg)
+	if not run.quiet and entry.playername and core.get_player_by_name(entry.playername) then
 		core.chat_send_player(entry.playername, "[blockexchange] " .. msg)
 	end
 end
@@ -63,12 +64,12 @@ function sync.set_autopull(entry, mode)
 	sync.save()
 end
 
-local function pause(entry, state, info)
+local function pause(run, entry, state, info)
 	entry.autopull_state = state
 	entry.autopull_info = info
 	sync.save()
 	blockexchange.log("action", "auto-pull of sync entry " .. entry.id .. " paused: " .. info)
-	notify(entry, "Auto-pull of " .. get_label(entry) .. " paused: " .. info ..
+	notify(run, entry, "Auto-pull of " .. get_label(entry) .. " paused: " .. info ..
 		", use '/bx_sync pull [mine|theirs] " .. entry.id .. "' to resolve")
 end
 
@@ -77,7 +78,7 @@ local function still_active(entry)
 	return sync.get(entry.id) == entry and sync.is_autopull_active(entry)
 end
 
-local function check(entry, changed)
+local function check(run, entry, changed)
 	return Promise.async(function(await)
 		local err
 		if not changed then
@@ -110,7 +111,7 @@ local function check(entry, changed)
 		if entry.autopull == "safe" then
 			local analysis = sync.analyze(plan)
 			if analysis.conflicts > 0 then
-				pause(entry, "conflict", analysis.conflicts .. " conflicting nodes in " ..
+				pause(run, entry, "conflict", analysis.conflicts .. " conflicting nodes in " ..
 					analysis.conflict_parts .. " parts")
 				return { status = "paused", analysis = analysis }
 			end
@@ -127,7 +128,7 @@ local function check(entry, changed)
 		if stats.remote_nodes > 0 then
 			blockexchange.log("action", "auto-pulled sync entry " .. entry.id .. ": " ..
 				stats.remote_nodes .. " nodes in " .. stats.parts .. " parts")
-			notify(entry, "Auto-pulled " .. stats.remote_nodes .. " changed nodes into " .. get_label(entry))
+			notify(run, entry, "Auto-pulled " .. stats.remote_nodes .. " changed nodes into " .. get_label(entry))
 		end
 		return { status = "applied", stats = stats }
 	end)
@@ -136,12 +137,18 @@ end
 --- checks the entry for remote changes and applies them according to its auto-pull mode
 -- concurrent calls for the same entry return the running check
 -- @param entry the sync entry
--- @param[opt] changed true if the remote schema is known to be newer (skips the request to count the changes)
+-- @param[opt] opts table with the optional fields:
+--  changed (true if the remote schema is known to be newer, skips the request to count the changes)
+--  quiet (true if the caller reports the result itself: no chat notification to the player of the entry,
+--   also applies to an already running check)
 -- @return a promise resolving with { status = "up_to_date" | "applied" | "paused" | "skipped",
 --  stats = <sync.apply() stats if applied>, analysis = <sync.analyze() result if paused> }
-function sync.autopull_check(entry, changed)
-	if running[entry.id] then
-		return running[entry.id]
+function sync.autopull_check(entry, opts)
+	opts = opts or {}
+	local run = running[entry.id]
+	if run then
+		run.quiet = run.quiet or opts.quiet == true
+		return run.promise
 	end
 	if not sync.is_autopull_active(entry) then
 		return Promise.resolve({ status = "skipped" })
@@ -149,7 +156,8 @@ function sync.autopull_check(entry, changed)
 
 	last_check[entry.id] = os.time()
 	pending[entry.id] = nil
-	local promise = check(entry, changed):next(function(result)
+	run = { quiet = opts.quiet == true }
+	local promise = check(run, entry, opts.changed):next(function(result)
 		backoff[entry.id] = nil
 		return result
 	end, function(err)
@@ -162,7 +170,8 @@ function sync.autopull_check(entry, changed)
 		return Promise.rejected(err)
 	end)
 
-	running[entry.id] = promise
+	run.promise = promise
+	running[entry.id] = run
 	promise:finally(function()
 		running[entry.id] = nil
 	end)
@@ -254,7 +263,7 @@ local function check_pending()
 		local p = pending[entry.id]
 		if p and is_idle(entry) then
 			-- errors are logged and backed off in sync.autopull_check()
-			sync.autopull_check(entry, p.changed):catch(function() end)
+			sync.autopull_check(entry, { changed = p.changed }):catch(function() end)
 			return
 		end
 	end
