@@ -5,6 +5,7 @@
 -- changed parts are patched (only the changed nodes are replaced remotely) or created if they don't exist remotely.
 -- the local part becomes the new baseline: remote changes to other nodes of the same part
 -- still differ from it and get merged on the next pull.
+-- remote parts exceeding the synced region (older schematics) are replaced as a whole with the clipped local part.
 
 local sync = blockexchange.sync
 local part = sync.part
@@ -52,6 +53,10 @@ function sync.push(playername, entry, opts)
 				local loc = part.from_serialized(data)
 				local baseline = sync.get_baseline(entry, offset)
 				local base = baseline and part.from_schemapart(baseline) or part.air(loc.size)
+				-- remote parts of older schematics can exceed the synced region at the upper edges:
+				-- the patchfilter is indexed by the remote layout, such parts are replaced as a whole
+				local replace = baseline ~= nil and not vector.equals(base.size, loc.size)
+				base = part.fit(base, loc.size)
 				local filter, changed = part.diff(base, loc)
 
 				if changed == 0 then
@@ -60,16 +65,19 @@ function sync.push(playername, entry, opts)
 					local schemapart = await(blockexchange.create_schemapart(data, offset, entry.schema_uid))
 
 					local result, err
-					if baseline then
+					if baseline and not replace then
 						result, err = await(blockexchange.api.patch_schemapart(token, schemapart, filter))
 						if not err and not result then
 							-- part vanished remotely, create it
 							baseline = nil
 						end
 					end
-					if not err and not baseline then
+					if not err and (replace or not baseline) then
+						-- creates the part or replaces an existing one
 						result, err = await(blockexchange.api.create_schemapart(token, schemapart))
-						stats.created = stats.created + 1
+						if not baseline then
+							stats.created = stats.created + 1
+						end
 					end
 
 					if err then
