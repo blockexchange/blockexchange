@@ -2,7 +2,8 @@
 -- sync pull: downloads remote changes and merges them into the local world
 --
 -- two steps, so the ui can show a summary before anything is changed:
--- 1. sync.fetch(): downloads all remote parts newer than the entry's pulled_mtime (kept in memory)
+-- 1. sync.fetch(): downloads all remote parts newer than the entry's pulled_mtime (kept in memory),
+--    parts with the same mtime as their baseline (own pushes) are skipped
 -- 2. sync.apply(): 3-way merges every fetched part with the local state and the baseline, writes it
 --    and stores the remote part as new baseline
 -- sync.analyze() computes the merge stats of a fetched plan without changing anything.
@@ -38,9 +39,20 @@ local function merge_part(entry, schemapart, policy)
 	return merged, stats, loc, pos1
 end
 
+-- returns true if the remote part is the same version as its baseline (for example an own push,
+-- the push stores the mtime returned by the server in the baseline)
+local function is_known(entry, schemapart)
+	if not schemapart.mtime then
+		return false
+	end
+	local baseline = sync.get_baseline(entry, get_offset(schemapart))
+	return baseline ~= nil and baseline.mtime == schemapart.mtime
+end
+
 --- fetches the remote changes of the entry
 -- @param entry the sync entry
--- @return a promise resolving with the plan: { entry, schema, parts = {schemapart, ...}, mtime = <new pulled_mtime> }
+-- @return a promise resolving with the plan: { entry, schema, parts = {schemapart, ...}, mtime = <new pulled_mtime>,
+--  skipped = <remote parts already known as baseline> }
 function sync.fetch(entry)
 	return Promise.async(function(await)
 		local schema, err = await(blockexchange.api.get_schema_by_uid(entry.schema_uid))
@@ -56,6 +68,7 @@ function sync.fetch(entry)
 		end
 
 		local parts = {}
+		local skipped = 0
 		local mtime = entry.pulled_mtime
 		while true do
 			local schemapart
@@ -65,19 +78,24 @@ function sync.fetch(entry)
 			elseif not schemapart then
 				break
 			end
-			table.insert(parts, schemapart)
+			if is_known(entry, schemapart) then
+				skipped = skipped + 1
+			else
+				table.insert(parts, schemapart)
+			end
 			mtime = schemapart.mtime
 		end
 
 		if #parts == 0 then
-			-- nothing changed in the parts, catch up with the schema mtime
-			mtime = math.max(entry.pulled_mtime, schema.mtime)
+			-- nothing to merge, catch up with the schema mtime
+			mtime = math.max(mtime, schema.mtime)
 		end
 
 		return {
 			entry = entry,
 			schema = schema,
 			parts = parts,
+			skipped = skipped,
 			mtime = mtime
 		}
 	end)
@@ -103,7 +121,7 @@ function sync.analyze(plan)
 end
 
 --- applies a fetched plan
--- @param playername the player who gets the hud job
+-- @param playername the player who gets the hud job, nil to apply without hud job (background pulls)
 -- @param plan the result of sync.fetch()
 -- @param policy conflict resolution: "mine" (keep local nodes), "theirs" (take remote nodes)
 --  or "abort" (reject without changes if there are any conflicts)
@@ -163,11 +181,14 @@ function sync.apply(playername, plan, policy)
 			end
 
 			entry.pulled_mtime = plan.mtime
+			sync.clear_autopull_state(entry)
 			sync.save()
 			return stats
 		end)
 
-		blockexchange.add_job(playername, job)
+		if playername then
+			blockexchange.add_job(playername, job)
+		end
 		return job.promise
 	end)
 end

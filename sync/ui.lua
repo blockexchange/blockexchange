@@ -568,6 +568,8 @@ local download_wizard = {
 					end
 				end
 				if ctx.mode ~= "copy" then
+					fs = fs .. radio(1.3, 4.4, ctx.autopull, "btn_toggle_autopull",
+						"Pull remote changes automatically (if they don't conflict)")
 					local overlap = overlap_error(ctx.pos1, ctx.pos2)
 					if overlap then
 						fs = fs .. label(0.5, 5, "Synced download not possible: " .. overlap, COLOR_ERR)
@@ -581,12 +583,17 @@ local download_wizard = {
 			handle = function(ctx, fields)
 				if fields.btn_mode_copy then
 					ctx.mode = "copy"
-				elseif fields.btn_mode_ro then
+				elseif fields.btn_mode_ro and ctx.mode ~= "ro" then
+					-- read-only copies follow the remote schematic by default
 					ctx.mode = "ro"
-				elseif fields.btn_mode_rw then
+					ctx.autopull = true
+				elseif fields.btn_mode_rw and ctx.mode ~= "rw" then
 					ctx.mode = "rw"
+					ctx.autopull = false
 				elseif fields.btn_toggle_autosave then
 					ctx.autosave = not ctx.autosave
+				elseif fields.btn_toggle_autopull then
+					ctx.autopull = not ctx.autopull
 				end
 			end
 		},
@@ -598,7 +605,8 @@ local download_wizard = {
 				return label(0.5, 1.6, "Schematic: " .. ctx.found.username .. "/" .. ctx.found.schema.name) ..
 					label(0.5, 2.1, "Target: " .. pos_str(ctx.pos1) .. " - " .. pos_str(ctx.pos2)) ..
 					label(0.5, 2.6, "Mode: " .. modes[ctx.mode] ..
-						(ctx.mode == "rw" and (", autosave: " .. (ctx.autosave and "on" or "off")) or "")) ..
+						(ctx.mode == "rw" and (", autosave: " .. (ctx.autosave and "on" or "off")) or "") ..
+						(ctx.mode ~= "copy" and (", auto-pull: " .. (ctx.autopull and "on" or "off")) or "")) ..
 					label(0.5, 3.4, "Existing builds in the target area will be overwritten!", COLOR_WARN)
 			end,
 			on_next = function(ctx, playername, await)
@@ -618,7 +626,8 @@ local download_wizard = {
 				else
 					result, err = await(sync.download(playername, ctx.pos1, schema.uid, {
 						owner = ctx.found.username,
-						autosave = ctx.mode == "rw" and ctx.autosave
+						autosave = ctx.mode == "rw" and ctx.autosave,
+						autopull = ctx.autopull and "safe" or nil
 					}))
 					if err then
 						return "download error: " .. err
@@ -638,7 +647,8 @@ function sync_ui.show_download(playername)
 	return sync_ui.run_wizard(playername, download_wizard, {
 		placement = "pos1",
 		mode = "ro",
-		autosave = true
+		autosave = true,
+		autopull = true
 	}):next(function(ctx)
 		if ctx then
 			return sync_ui.show_message(playername, "Download complete", ctx.result_text):next(function()
@@ -764,13 +774,43 @@ local function render_action_buttons(entry, perm)
 	elseif not perm.busy then
 		if perm.can_pull then
 			fs = fs .. ui.button_exit(0.5, 3.8, 2.8, 0.8, "btn_pull", "Pull...")
+			if sync.is_autopull_active(entry) then
+				fs = fs .. ui.button_exit(6.5, 3.8, 2.8, 0.8, "btn_check", "Check now")
+			end
 		end
 		if perm.can_write then
 			fs = fs .. ui.button_exit(3.5, 3.8, 2.8, 0.8, "btn_push", "Push") ..
-				radio(0.5, 5, entry.autosave, "btn_toggle_autosave", "Upload changes automatically (autosave)")
+				radio(0.5, 4.9, entry.autosave, "btn_toggle_autosave", "Upload changes automatically (autosave)")
 		end
 	end
+	if perm.can_pull then
+		fs = fs .. label(0.5, 5.9, "Auto-pull:") ..
+			radio(2.4, 5.6, not entry.autopull, "btn_autopull_off", "Off") ..
+			radio(4.4, 5.6, entry.autopull == "safe", "btn_autopull_safe", "Safe") ..
+			radio(6.6, 5.6, entry.autopull == "mirror", "btn_autopull_mirror", "Mirror (remote wins)")
+	end
 	return fs
+end
+
+-- returns the auto-pull mode of the pressed radio button ("off", "safe" or "mirror") or nil
+local function get_autopull_choice(fields)
+	for _, mode in ipairs({ "off", "safe", "mirror" }) do
+		if fields["btn_autopull_" .. mode] then
+			return mode
+		end
+	end
+end
+
+-- returns the message for the result of sync.autopull_check()
+local function format_check_result(entry, result)
+	if result.status == "paused" then
+		return "Auto-pull paused: " .. (entry.autopull_info or "conflicts")
+	elseif result.status == "skipped" then
+		return "Check skipped, the region is busy"
+	elseif result.status == "applied" and result.stats.remote_nodes > 0 then
+		return "Pulled " .. result.stats.remote_nodes .. " nodes in " .. result.stats.parts .. " parts"
+	end
+	return "Already up to date"
 end
 
 local function render_status(entry, perm, remote, message)
@@ -784,15 +824,18 @@ local function render_status(entry, perm, remote, message)
 		label(0.5, 2.6, "Remote: " .. remote.info, remote.color)
 	if perm.busy then
 		fs = fs .. label(0.5, 3.1, "Running: " .. perm.busy, COLOR_WARN)
+	elseif entry.autopull_state then
+		fs = fs .. label(0.5, 3.1, "Auto-pull paused: " .. (entry.autopull_info or entry.autopull_state) ..
+			", pull to resolve", COLOR_WARN)
 	end
 	if message then
-		fs = fs .. label(0.5, H - 2.2, message, COLOR_DIM)
+		fs = fs .. label(0.5, H - 1.65, message, COLOR_DIM)
 	end
 
 	return fs .. render_action_buttons(entry, perm) ..
-		ui.button_exit(0.5, 6.2, 3.3, 0.8, "btn_mark", "Mark region") ..
-		ui.button_exit(4.1, 6.2, 3.3, 0.8, "btn_unlink", "Unlink...") ..
-		ui.button_exit(7.7, 6.2, 3.8, 0.8, "btn_refresh", "Refresh") ..
+		ui.button_exit(0.5, 6.6, 3.3, 0.8, "btn_mark", "Mark region") ..
+		ui.button_exit(4.1, 6.6, 3.3, 0.8, "btn_unlink", "Unlink...") ..
+		ui.button_exit(7.7, 6.6, 3.8, 0.8, "btn_refresh", "Refresh") ..
 		ui.button_exit(0.5, H - 1.1, 2.8, 0.8, "btn_list", "All regions") ..
 		ui.button_exit(W - 3.3, H - 1.1, 2.8, 0.8, "btn_close", "Close")
 end
@@ -804,6 +847,13 @@ local function get_status_action(playername, entry, fields, perm, remote)
 		return function(aw) return pull_flow(playername, entry, aw) end
 	elseif fields.btn_push and perm.can_write and idle then
 		return function(aw) return push_flow(playername, entry, remote.newer, aw) end
+	elseif fields.btn_check and perm.can_pull and idle and sync.is_autopull_active(entry) then
+		return function(aw)
+			-- the result is shown and sent to the chat by run_status_action, no auto-pull notification
+			local result, e = aw(sync.autopull_check(entry, { quiet = true }))
+			if e then error(e, 0) end
+			return format_check_result(entry, result)
+		end
 	elseif fields.btn_remote_wins and perm.can_pull and idle then
 		return function(aw)
 			local _, e = aw(sync.resolve_remote(playername, entry))
@@ -846,6 +896,20 @@ function sync_ui.show_status(playername, entry, message)
 			elseif fields.btn_toggle_autosave and perm.can_write then
 				entry.autosave = not entry.autosave
 				sync.save()
+			elseif get_autopull_choice(fields) and perm.can_pull then
+				local choice = get_autopull_choice(fields)
+				local confirmed = true
+				if choice == "mirror" and perm.can_write and entry.autopull ~= "mirror" then
+					confirmed = await(confirm(playername, "Auto-pull: mirror",
+						"Remote changes are applied automatically,\n" ..
+						"local changes to the same nodes are overwritten with the remote version.",
+						{ { name = "btn_mirror", label = "Enable" } })) == "btn_mirror"
+				end
+				if confirmed then
+					-- selecting the current mode again resumes a paused auto-pull
+					sync.set_autopull(entry, choice ~= "off" and choice or nil)
+					message = "Auto-pull: " .. choice
+				end
 			elseif fields.btn_mark then
 				blockexchange.set_pos(1, playername, entry.pos1)
 				blockexchange.set_pos(2, playername, entry.pos2)
@@ -896,6 +960,7 @@ function sync_ui.show_list(playername, page)
 			fs = fs .. label(0.5, y + 0.35, entry.id .. "  " .. (entry.owner or "?") .. "/" ..
 					(entry.schema_name or entry.schema_uid) .. "  " .. pos_str(entry.pos1) ..
 					(entry.autosave and "  [autosave]" or "") ..
+					(entry.autopull and (entry.autopull_state and "  [autopull paused]" or "  [autopull]") or "") ..
 					(dirty_count > 0 and ("  [" .. dirty_count .. " changed]") or "") ..
 					(entry.state ~= "ok" and ("  [" .. entry.state .. "]") or "")) ..
 				ui.button_exit(W - 2.5, y, 2, 0.7, "btn_status_" .. row, "Status")

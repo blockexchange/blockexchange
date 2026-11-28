@@ -3,3 +3,5 @@ blockexchange.url (blockexchange server url) string https://bx.luanti.ch
 
 # the min-delay for http calls
 blockexchange.min_delay (min delay between http calls) float 0.1
+# the interval in seconds between the checks for remote changes of synced regions with automatic pulls
+blockexchange.autopull_interval (auto-pull interval) int 60 10

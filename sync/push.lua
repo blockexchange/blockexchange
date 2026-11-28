@@ -4,7 +4,8 @@
 -- every dirty part is compared against its baseline, unchanged parts are skipped,
 -- changed parts are patched (only the changed nodes are replaced remotely) or created if they don't exist remotely.
 -- the local part becomes the new baseline: remote changes to other nodes of the same part
--- still differ from it and get merged on the next pull.
+-- still differ from it and get merged on the next pull (the baseline keeps the remote mtime only if the patched
+-- remote part is identical, see sync.fetch).
 -- remote parts exceeding the synced region (older schematics) are replaced as a whole with the clipped local part.
 
 local sync = blockexchange.sync
@@ -84,7 +85,14 @@ function sync.push(playername, entry, opts)
 						error("push of part " .. core.pos_to_string(offset) .. " failed: " .. err, 0)
 					end
 
-					schemapart.mtime = result and result.mtime
+					-- the mtime marks the baseline as identical to the remote part (skipped by sync.fetch),
+					-- a patched part with remote changes to other nodes has to be merged on the next pull.
+					-- created and replaced parts are identical to the local part
+					schemapart.mtime = nil
+					if result and (not baseline or replace or
+						select(2, part.diff(part.from_schemapart(result, loc.size), loc)) == 0) then
+						schemapart.mtime = result.mtime
+					end
 					sync.set_baseline(entry, schemapart)
 					stats.parts = stats.parts + 1
 					stats.nodes = stats.nodes + changed
@@ -111,6 +119,11 @@ function sync.push(playername, entry, opts)
 				if err then
 					error("stats update failed: " .. err, 0)
 				end
+
+				-- pushed nodes overwrite their remote counterparts: conflicts are resolved with the local version,
+				-- the next auto-pull check pauses again if conflicts remain in other parts
+				sync.clear_autopull_state(entry)
+				sync.save()
 			end
 
 			return stats

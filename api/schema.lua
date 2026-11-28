@@ -38,6 +38,21 @@ function blockexchange.api.update_schema_stats(token, schema_uid)
   end)
 end
 
+--- returns the mtimes of multiple schemas (the mtime of the latest schemapart change)
+-- needs api version 1.3 (see blockexchange.api.supports_schema_mtimes)
+-- @param uids list of schema uids, at most blockexchange.api.max_schema_mtimes
+-- @return a promise resolving with a table uid -> mtime, unknown uids are missing
+blockexchange.api.max_schema_mtimes = 1000
+function blockexchange.api.get_schema_mtimes(uids)
+  assert(#uids > 0 and #uids <= blockexchange.api.max_schema_mtimes, "invalid number of uids: " .. #uids)
+  return Promise.json(http, url .. "/api/schema/mtimes", {
+    method = "POST",
+    data = uids
+  }):next(function(mtimes)
+    return mtimes or {}
+  end)
+end
+
 --- search for a schema by uid
 -- @param schema_uid the schema_uid
 -- @return a promise with the result

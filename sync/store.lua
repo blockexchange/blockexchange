@@ -10,6 +10,9 @@
 --   pos1 = {...}, pos2 = {...},              -- pos1 is the schematic origin
 --   playername = "singleplayer",             -- player that created the entry (its token is used for autosave)
 --   autosave = false,
+--   autopull = nil | "safe" | "mirror",      -- automatic pulls (see sync/autopull.lua)
+--   autopull_state = nil | "conflict",       -- set if the automatic pulls are paused
+--   autopull_info = "...",                   -- reason of the pause
 --   pulled_mtime = 0,                        -- remote schema mtime up to which remote parts have been merged
 --   dirty = { ["0_16_0"] = true },           -- part offsets with possible local changes
 --   state = "ok" | "needs_baseline"
@@ -89,7 +92,8 @@ core.register_on_mods_loaded(sync.load)
 
 --- creates and persists a new sync entry
 -- @param def table with the fields: schema (remote schema with uid, name, user_uid, mtime), pos1, pos2, playername
---  and the optional fields id (used if free), owner (username), autosave, pulled_mtime and state
+--  and the optional fields id (used if free), owner (username), autosave, autopull ("safe" or "mirror"),
+--  pulled_mtime and state
 -- @return the new entry
 function sync.create(def)
 	assert(def.schema and def.schema.uid, "schema with uid required")
@@ -111,6 +115,7 @@ function sync.create(def)
 		pos2 = pos2,
 		playername = def.playername,
 		autosave = def.autosave == true,
+		autopull = (def.autopull == "safe" or def.autopull == "mirror") and def.autopull or nil,
 		pulled_mtime = def.pulled_mtime or def.schema.mtime or 0,
 		dirty = {},
 		state = def.state or "ok"
@@ -124,6 +129,12 @@ end
 
 function sync.get(id)
 	return entries[id]
+end
+
+--- resumes a paused auto-pull (called after a manual pull or push resolved the cause), not persisted
+function sync.clear_autopull_state(entry)
+	entry.autopull_state = nil
+	entry.autopull_info = nil
 end
 
 --- returns true if the player is logged in as owner of the remote schematic (read/write mode)
