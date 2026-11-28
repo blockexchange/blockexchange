@@ -12,6 +12,13 @@ local pos2 = vector.add(pos1, {x=19, y=4, z=19})
 local pos1_download = {x=400, y=0, z=100}
 local pos2_download = vector.add(pos1_download, {x=19, y=4, z=19})
 
+-- reads a node, loads the mapblock first: the fake player doesn't keep the blocks of the regions active,
+-- nodes written with a voxelmanip read as "ignore" from an inactive block
+local function get_node(pos)
+    core.load_area(pos)
+    return core.get_node(pos)
+end
+
 -- replaces Promise.formspec with scripted responses
 -- @param responses list of fields tables or functions(formspec) -> fields
 -- @return the list of shown formspecs and a restore function
@@ -217,8 +224,8 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             })
             _, err = await(sync_ui.show(playername))
             restore(err)
-            assert(core.get_node(p_remote).name == "default:glass", "remote change not pulled")
-            assert(core.get_node(p_conflict).name == "default:cobble", "local node not kept")
+            assert(get_node(p_remote).name == "default:glass", "remote change not pulled")
+            assert(get_node(p_conflict).name == "default:cobble", "local node not kept")
             assert(sync.is_dirty(entry2, {x=0, y=0, z=0}), "local change not dirty after pull")
 
             -- auto-pull: enable safe mode, check now
@@ -240,7 +247,7 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             })
             _, err = await(sync_ui.show(playername))
             restore(err)
-            assert(core.get_node(p_auto).name == "default:glass", "remote change not auto-pulled")
+            assert(get_node(p_auto).name == "default:glass", "remote change not auto-pulled")
 
             -- auto-pull pauses on a conflict
             local p_auto_conflict = vector.add(pos1_download, {x=0, y=4, z=0})
@@ -254,7 +261,7 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             _, err = await(sync_ui.show(playername))
             restore(err)
             assert(entry2.autopull_state == "conflict", "auto-pull not paused")
-            assert(core.get_node(p_auto_conflict).name == "default:wood", "local node changed on conflict")
+            assert(get_node(p_auto_conflict).name == "default:wood", "local node changed on conflict")
 
             -- mirror mode on a writable region needs a confirmation, resolves the conflict with the remote version
             _, restore = script_formspecs({
@@ -270,8 +277,10 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             restore(err)
             assert(entry2.autopull == "mirror" and entry2.autopull_state == nil, "mirror mode not enabled")
             -- the background worker may already be running the check
-            await(sync.autopull_check(entry2))
-            assert(core.get_node(p_auto_conflict).name == "default:glass", "conflict not resolved by mirror")
+            local mirror_result = await(sync.autopull_check(entry2))
+            local mirror_node = get_node(p_auto_conflict).name
+            assert(mirror_node == "default:glass", "conflict not resolved by mirror: " .. mirror_node ..
+                " (check: " .. tostring(mirror_result and mirror_result.status) .. ")")
 
             local cmd = core.registered_chatcommands.bx_sync
             local success, text = cmd.func(playername, "autopull bogus " .. entry2.id)
@@ -292,9 +301,7 @@ mtt.register("sync ui: wizards, status page and pull dialog", {
             assert(sync.get(entry2.id) == nil, "wrong region unlinked")
             assert(sync.get(entry.id), "upload region removed")
             assert(#sync.list() == 1, "region not unlinked")
-            -- the player is away from the region, load the block before reading
-            core.load_area(p_conflict)
-            local unlinked_node = core.get_node(p_conflict).name
+            local unlinked_node = get_node(p_conflict).name
             assert(unlinked_node == "default:cobble", "build changed by unlink: " .. unlinked_node)
 
             -- chat command
