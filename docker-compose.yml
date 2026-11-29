@@ -64,6 +64,8 @@ services:
     secure.http_mods = blockexchange
     Promise.http_debug = true
     blockexchange.url = http://bx:8080
+    # background pulls within seconds would race the remote changes of the specs, enabled where tested
+    blockexchange.autopull_longpoll = false
 
 volumes:
   postgres: {}

@@ -53,6 +53,25 @@ function blockexchange.api.get_schema_mtimes(uids)
   end)
 end
 
+--- waits for a change of the schema mtimes (long polling)
+-- needs api version 1.5 (see blockexchange.api.supports_schema_mtimes_wait)
+-- the server responds right away if a known mtime is outdated, otherwise on the next change of one of the
+-- schemas or after the wait time (with the unchanged mtimes)
+-- @param known table uid -> mtime known by the client (0 for an unknown schema),
+--  at most blockexchange.api.max_schema_mtimes uids
+-- @param wait the max time to wait in seconds (the server caps it at 30)
+-- @return a promise resolving with a table uid -> mtime, unknown uids are missing
+function blockexchange.api.wait_schema_mtimes(known, wait)
+  return Promise.json(http, url .. "/api/schema/mtimes?wait=" .. wait, {
+    method = "POST",
+    data = known,
+    -- the request is held by the server for up to the wait time
+    timeout = wait + 15
+  }):next(function(mtimes)
+    return mtimes or {}
+  end)
+end
+
 --- search for a schema by uid
 -- @param schema_uid the schema_uid
 -- @return a promise with the result

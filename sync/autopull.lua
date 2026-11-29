@@ -11,6 +11,10 @@
 -- with api version 1.3 and up the due entries are polled with a single request (schema mtimes batch),
 -- only entries with remote changes are checked individually. older servers get one request per entry.
 -- the individual checks run one per second.
+--
+-- long polling (api version 1.5 and up, blockexchange.autopull_longpoll): additionally a single request waits on
+-- the server for changes of all the schemas with active auto-pull, entries with remote changes are checked right
+-- away. the interval polling stays as fallback (errors, unsupported server, entries added while a request waits).
 
 local sync = blockexchange.sync
 
@@ -276,11 +280,148 @@ local function check_pending()
 	end
 end
 
+-- max seconds a long poll request waits on the server
+local longpoll_wait = 25
+
+local longpoll = {
+	enabled = core.settings:get_bool("blockexchange.autopull_longpoll", true),
+	-- incremented for every request and on disable: responses of older requests are ignored
+	generation = 0,
+	-- uid set of the running request, nil if none
+	uids = nil,
+	-- uid -> last schema mtime reported by the server
+	seen = {},
+	-- consecutive failures
+	failures = 0,
+	-- os.time() before which no request is started (backoff, unsupported server)
+	next_attempt = 0
+}
+
+-- returns the schemas with active auto-pull: uid -> lowest pulled_mtime of their entries
+local function get_longpoll_uids()
+	local uids = {}
+	for _, entry in ipairs(sync.list_sorted()) do
+		if sync.is_autopull_active(entry) then
+			local mtime = uids[entry.schema_uid]
+			uids[entry.schema_uid] = mtime and math.min(mtime, entry.pulled_mtime) or entry.pulled_mtime
+		end
+	end
+	return uids
+end
+
+-- queues the entries of the changed schemas for an individual check, returns true if a schema changed
+local function on_longpoll_result(known, mtimes)
+	local changed = false
+	for uid, known_mtime in pairs(known) do
+		local mtime = mtimes[uid]
+		longpoll.seen[uid] = mtime or 0
+		if (mtime or 0) ~= known_mtime then
+			changed = true
+			for _, entry in ipairs(sync.list_sorted()) do
+				if entry.schema_uid == uid and sync.is_autopull_active(entry) and not pending[entry.id] and
+					(not mtime or mtime > entry.pulled_mtime) then
+					-- unknown (deleted) schema: the individual check reports the error
+					pending[entry.id] = { changed = mtime ~= nil }
+				end
+			end
+		end
+	end
+	return changed
+end
+
+-- starts a long poll request unless a running one covers all the schemas with active auto-pull
+local function longpoll_tick(now)
+	if not longpoll.enabled or longpoll.next_attempt > now then
+		return
+	end
+
+	local uids = get_longpoll_uids()
+	local count, covered = 0, true
+	for uid in pairs(uids) do
+		count = count + 1
+		if not (longpoll.uids and longpoll.uids[uid]) then
+			covered = false
+		end
+	end
+	if count == 0 or covered then
+		return
+	end
+	if count > blockexchange.api.max_schema_mtimes then
+		-- too many schemas for a single request, interval polling only
+		longpoll.next_attempt = now + 300
+		return
+	end
+
+	-- the mtimes reported last, the pulled mtime for new schemas (changes since the last pull respond right away)
+	local known = {}
+	for uid, pulled_mtime in pairs(uids) do
+		known[uid] = longpoll.seen[uid] or pulled_mtime
+	end
+
+	-- a running request with fewer schemas is replaced, its response is ignored
+	longpoll.generation = longpoll.generation + 1
+	local generation = longpoll.generation
+	longpoll.uids = uids
+	local start = core.get_us_time()
+
+	blockexchange.api.supports_schema_mtimes_wait():next(function(supported)
+		if supported then
+			return blockexchange.api.wait_schema_mtimes(known, longpoll_wait)
+		end
+		return false
+	end):next(function(mtimes)
+		if generation ~= longpoll.generation then
+			return
+		end
+		longpoll.uids = nil
+		if not mtimes then
+			-- unsupported server, checked again after the cached version check expired
+			longpoll.next_attempt = os.time() + 300
+			return
+		end
+		longpoll.failures = 0
+		if on_longpoll_result(known, mtimes) then
+			check_pending()
+		elseif core.get_us_time() - start < longpoll_wait / 2 * 1000000 then
+			-- no change and no wait: the server didn't hold the request (too many waiters or shutdown)
+			longpoll.next_attempt = os.time() + 10
+		end
+	end):catch(function(err)
+		if generation ~= longpoll.generation then
+			return
+		end
+		longpoll.uids = nil
+		longpoll.failures = longpoll.failures + 1
+		-- 1s, 2s, 4s ... max 60s, with jitter
+		local delay = math.min(2 ^ (longpoll.failures - 1), 60) + math.random(0, 2)
+		longpoll.next_attempt = os.time() + delay
+		blockexchange.log("error", "auto-pull long poll failed: " .. tostring(err) ..
+			", retrying in " .. delay .. " seconds")
+	end)
+end
+
+--- enables or disables the long polling of the auto-pull (default: setting blockexchange.autopull_longpoll)
+-- a running request is abandoned (its response is ignored)
+function sync.set_autopull_longpoll(enabled)
+	longpoll.enabled = enabled == true
+	longpoll.generation = longpoll.generation + 1
+	longpoll.uids = nil
+	longpoll.failures = 0
+	longpoll.next_attempt = 0
+end
+
+--- returns true if a long poll request is running for the schema
+function sync.is_autopull_longpolling(schema_uid)
+	return longpoll.uids ~= nil and longpoll.uids[schema_uid] ~= nil
+end
+
 local function worker()
 	check_pending()
+	local now = os.time()
 	if not polling then
-		poll(os.time())
+		poll(now)
 	end
+	longpoll_tick(now)
 	core.after(1, worker)
 end
 

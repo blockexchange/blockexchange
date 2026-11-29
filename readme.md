@@ -62,7 +62,9 @@ Synced regions keep a build in sync with a remote schematic: local changes are t
 Remote changes can be pulled automatically, set on the status page (**Auto-pull**, enabled by default for read-only
 downloads) or with `/bx_sync autopull <off|safe|mirror> [id]`.
 Synced regions are checked every `blockexchange.autopull_interval` seconds (default 60, servers with api version 1.3
-and up are polled with a single request for all regions), **Check now** on the status page checks immediately:
+and up are polled with a single request for all regions), **Check now** on the status page checks immediately.
+With api version 1.5 and up a single waiting request (long polling, `blockexchange.autopull_longpoll`, enabled by
+default) gets notified of remote changes, they are pulled within seconds:
 
 * **safe**: remote changes are merged as long as they don't conflict with local changes, on a conflict the auto-pull
   pauses until a manual pull (or push) resolved it
