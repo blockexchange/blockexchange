@@ -11,7 +11,7 @@
 --   "access_token": "abcdef",      (optional, login with an access token)
 --   "token": "<jwt>",              (optional, raw jwt token)
 --   "mode": "emerge",              (optional, "emerge" (default) or "mapgen")
---   "save_player_state": true,     (optional, saves the position and inventory to the server periodically,
+--   "save_player_state": true,     (optional, saves the position, inventory and player meta to the server periodically,
 --                                    needs authentication and the "emerge" mode, see player_state.lua)
 --   "player": { ... }              (optional, player state restored after the provisioning)
 -- }
@@ -227,12 +227,29 @@ local function track_player_state(playername, schema)
 	})
 end
 
+local function is_provisioned()
+	return blockexchange.mod_storage:get_string(storage_key) == storage_value
+end
+
+-- restores the saved player meta ahead of all other join callbacks on a fresh provisioning:
+-- mods read their settings (like "skybox:skybox") on join, the rest of the state follows after the provisioning
+if player_state and player_state.meta then
+	local meta_restored = false
+	table.insert(core.registered_on_joinplayers, 1, function(player)
+		if meta_restored or is_provisioned() then
+			return
+		end
+		meta_restored = true
+		blockexchange.apply_player_meta(player, player_state.meta)
+	end)
+end
+
 core.register_on_joinplayer(function(player)
 	local playername = player:get_player_name()
 	if in_progress then
 		return
 	end
-	if blockexchange.mod_storage:get_string(storage_key) == storage_value then
+	if is_provisioned() then
 		-- already provisioned (persistent world): keep the current state, only track it
 		if config.save_player_state then
 			blockexchange.api.get_schema_by_uid(schema_uid):next(function(schema)

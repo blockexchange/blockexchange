@@ -15,6 +15,11 @@ local function prepare_player(playername)
     inv:set_stack("craftresult", 1, "default:dirt")
     blockexchange.set_pos(1, playername, vector.add(origin, {x=1, y=2, z=3}))
     blockexchange.set_pos(2, playername, vector.add(origin, {x=500, y=0, z=0}))
+    local meta = player:get_meta()
+    meta:set_string("skybox:skybox", "dark")
+    -- not within the limits of the server
+    meta:set_string("bad key", "x")
+    meta:set_string("big", string.rep("x", 8 * 1024 + 1))
     return player
 end
 
@@ -31,12 +36,19 @@ local function check_state(state)
     assert(vector.equals(state.worldedit.pos1, {x=1, y=2, z=3}), "pos1: " .. dump(state.worldedit))
 end
 
+local function check_meta(state)
+    assert(state.meta and state.meta["skybox:skybox"] == "dark", "meta: " .. dump(state.meta))
+    assert(state.meta["bad key"] == nil, "invalid meta key saved")
+    assert(state.meta["big"] == nil, "oversized meta value saved")
+end
+
 mtt.register("player state: get and apply", function(callback)
     local playername = "state_local"
     local player = prepare_player(playername)
 
     local state = blockexchange.get_player_state(player, origin, size)
     check_state(state)
+    check_meta(state)
     -- far away from the schematic (margin: 10 + 64)
     assert(not state.worldedit.pos2, "marker outside the area saved: " .. dump(state.worldedit))
 
@@ -62,13 +74,20 @@ mtt.register("player state: get and apply", function(callback)
     assert(inv:get_stack("main", 3):get_name() == "default:pick_mese")
     assert(inv:get_stack("craft", 2):to_string() == "default:torch 5")
     assert(vector.equals(blockexchange.get_pos(1, playername), vector.add(origin2, {x=1, y=2, z=3})))
+    assert(player:get_meta():get_string("skybox:skybox") == "dark", "meta not restored")
 
     -- invalid or unknown parts are skipped
-    local invalid = { position = "x", inventory = { unknown_list = {"default:dirt"}, main = 5 } }
+    local invalid = {
+        position = "x", inventory = { unknown_list = {"default:dirt"}, main = 5 },
+        meta = { ["bad key"] = "x", num = 5 }
+    }
     blockexchange.apply_player_state(player, invalid, origin2)
     blockexchange.apply_player_state(player, "invalid", origin2)
     assert(inv:get_size("unknown_list") == 0)
     assert(inv:get_stack("main", 1):to_string() == "default:stone 99")
+    assert(player:get_meta():get_string("bad key") == "")
+    assert(player:get_meta():get_string("num") == "")
+    blockexchange.apply_player_meta(player, "invalid")
 
     mtt.leave_player(playername)
     callback()
@@ -121,6 +140,10 @@ mtt.register("player state: save to the server", {
             state, err = await(blockexchange.api.get_player_state(token, schema_uid))
             if err then error("get state error: " .. tostring(err), 0) end
             check_state(state)
+            -- older servers drop the meta
+            if (info.api_version_minor or 0) >= 7 then
+                check_meta(state)
+            end
 
             -- changed
             core.get_player_by_name(playername):get_inventory():set_stack("main", 2, "default:dirt 3")

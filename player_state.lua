@@ -9,7 +9,8 @@
 --   "yaw": 1.57, "pitch": -0.2,                          (radians)
 --   "wield_index": 1,                                    (1-based hotbar slot)
 --   "inventory": { "main": ["default:stone 99", ""] },   (item strings, "" for empty slots)
---   "worldedit": { "pos1": {...}, "pos2": {...} }        (optional, area markers relative to the origin)
+--   "worldedit": { "pos1": {...}, "pos2": {...} },       (optional, area markers relative to the origin)
+--   "meta": { "skybox:skybox": "dark" }                  (optional, player meta of other mods, api version 1.7)
 -- }
 
 -- computed lists, not restorable
@@ -24,6 +25,14 @@ local max_list_size = 256
 local list_name_pattern = "^[a-z0-9_]+$"
 -- extra room around the schematic for positions, in addition to the largest schematic dimension
 local position_margin = 64
+local max_meta_keys = 64
+local max_meta_key_length = 64
+local max_meta_value = 8 * 1024
+local meta_key_pattern = "^[%w_:%.%-]+$"
+
+local function is_meta_key(key)
+	return type(key) == "string" and #key <= max_meta_key_length and key:match(meta_key_pattern) ~= nil
+end
 
 local function round(v, factor)
 	return math.floor(v * factor + 0.5) / factor
@@ -115,7 +124,38 @@ function blockexchange.get_player_state(player, origin, size)
 		state.worldedit = markers
 	end
 
+	-- player meta of other mods (settings like "skybox:skybox"), within the limits of the server
+	local fields = player:get_meta():to_table().fields
+	local keys = {}
+	for key, value in pairs(fields) do
+		if is_meta_key(key) and #value <= max_meta_value then
+			table.insert(keys, key)
+		end
+	end
+	table.sort(keys)
+	if #keys > 0 then
+		state.meta = {}
+		for i = 1, math.min(#keys, max_meta_keys) do
+			state.meta[keys[i]] = fields[keys[i]]
+		end
+	end
+
 	return state
+end
+
+--- restores saved player meta, invalid entries are skipped
+-- @param player the player object
+-- @param meta table with key -> string value (the "meta" part of the state)
+function blockexchange.apply_player_meta(player, meta)
+	if type(meta) ~= "table" then
+		return
+	end
+	local player_meta = player:get_meta()
+	for key, value in pairs(meta) do
+		if is_meta_key(key) and type(value) == "string" then
+			player_meta:set_string(key, value)
+		end
+	end
 end
 
 local function is_pos(v)
@@ -131,6 +171,8 @@ function blockexchange.apply_player_state(player, state, origin)
 		return
 	end
 	local playername = player:get_player_name()
+
+	blockexchange.apply_player_meta(player, state.meta)
 
 	if is_pos(state.position) then
 		player:set_pos(vector.add(origin, state.position))
@@ -269,7 +311,7 @@ core.register_on_shutdown(function()
 end)
 
 core.register_chatcommand("bx_save_state", {
-	description = "Saves the position and inventory now, restored on the next start of the online editor",
+	description = "Saves the position, inventory and player meta now, restored on the next start of the online editor",
 	func = function(name)
 		local tracker = trackers[name]
 		if not tracker then
