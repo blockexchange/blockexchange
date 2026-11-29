@@ -10,7 +10,10 @@
 --   "username": "myuser",          (optional, login with an access token)
 --   "access_token": "abcdef",      (optional, login with an access token)
 --   "token": "<jwt>",              (optional, raw jwt token)
---   "mode": "emerge"               (optional, "emerge" (default) or "mapgen")
+--   "mode": "emerge",              (optional, "emerge" (default) or "mapgen")
+--   "save_player_state": true,     (optional, saves the position and inventory to the server periodically,
+--                                    needs authentication and the "emerge" mode, see player_state.lua)
+--   "player": { ... }              (optional, player state restored after the provisioning)
 -- }
 --
 -- modes:
@@ -42,7 +45,7 @@ end
 -- @param origin the lower position to place the schematic at
 -- @param[opt] opts authentication options: token (raw jwt) or username and access_token,
 --  if provided the player gets logged in and the synced region gets autosave enabled (read/write mode)
--- @return a promise that resolves with { total_parts = number, sync_id = string }
+-- @return a promise that resolves with { total_parts = number, sync_id = string, schema = table }
 function blockexchange.provision(playername, schema_uid, origin, opts)
 	opts = opts or {}
 	-- list of {pos1, pos2} of placed schemaparts in download order
@@ -120,7 +123,8 @@ function blockexchange.provision(playername, schema_uid, origin, opts)
 
 		return {
 			total_parts = #placed_parts,
-			sync_id = entry.id
+			sync_id = entry.id,
+			schema = schema
 		}
 	end)
 end
@@ -154,6 +158,16 @@ if (config.username == nil) ~= (config.access_token == nil) then
 	error("[blockexchange] invalid config in '" .. config_path .. "': username and access_token are both required", 0)
 end
 
+if config.save_player_state ~= nil and type(config.save_player_state) ~= "boolean" then
+	error("[blockexchange] invalid config in '" .. config_path .. "': save_player_state has to be a boolean", 0)
+end
+-- a broken saved state must not prevent the provisioning
+local player_state = config.player
+if player_state ~= nil and type(player_state) ~= "table" then
+	blockexchange.log("warning", "ignoring the invalid player state in '" .. config_path .. "'")
+	player_state = nil
+end
+
 local mode = config.mode or "emerge"
 if mode ~= "emerge" and mode ~= "mapgen" then
 	error("[blockexchange] invalid config in '" .. config_path .. "': mode has to be \"emerge\" or \"mapgen\"", 0)
@@ -168,9 +182,9 @@ local auth_opts = {
 local origin = vector.round(vector.new(position.x, position.y, position.z))
 
 if mode == "mapgen" then
-	if config.token or config.username then
+	if config.token or config.username or config.save_player_state then
 		error("[blockexchange] invalid config in '" .. config_path .. "': the mapgen mode is read-only, " ..
-			"remove the authentication options", 0)
+			"remove the authentication options and save_player_state", 0)
 	end
 
 	local provisioner, err = blockexchange.provision_mapgen(schema_uid, origin)
@@ -195,18 +209,55 @@ local storage_key = "provisioned_schematic"
 local storage_value = schema_uid .. "@" .. core.pos_to_string(origin)
 local in_progress = false
 
+local function schema_size(schema)
+	return { x = schema.size_x, y = schema.size_y, z = schema.size_z }
+end
+
+-- saves the player state periodically (read/write mode with save_player_state only)
+local function track_player_state(playername, schema)
+	local token = blockexchange.get_player_settings(playername).token
+	if not config.save_player_state or not token then
+		return
+	end
+	blockexchange.track_player_state(playername, {
+		schema_uid = schema_uid,
+		token = token,
+		origin = origin,
+		size = schema_size(schema)
+	})
+end
+
 core.register_on_joinplayer(function(player)
-	if in_progress or blockexchange.mod_storage:get_string(storage_key) == storage_value then
-		-- already provisioned or currently running
+	local playername = player:get_player_name()
+	if in_progress then
+		return
+	end
+	if blockexchange.mod_storage:get_string(storage_key) == storage_value then
+		-- already provisioned (persistent world): keep the current state, only track it
+		if config.save_player_state then
+			blockexchange.api.get_schema_by_uid(schema_uid):next(function(schema)
+				if schema and core.get_player_by_name(playername) then
+					track_player_state(playername, schema)
+				end
+			end):catch(function(e)
+				blockexchange.log("warning", "player state not tracked, fetching the schema failed: " .. tostring(e))
+			end)
+		end
 		return
 	end
 
-	local playername = player:get_player_name()
 	in_progress = true
 	blockexchange.provision(playername, schema_uid, origin, auth_opts):next(function(result)
 		blockexchange.mod_storage:set_string(storage_key, storage_value)
 		blockexchange.log("action", "provisioned schematic '" .. schema_uid .. "' with " .. result.total_parts .. " parts")
 		core.chat_send_player(playername, "[blockexchange] provisioned schematic with " .. result.total_parts .. " parts")
+
+		local p = core.get_player_by_name(playername)
+		if p then
+			-- restore the saved state first, the tracking would overwrite it with the spawn position otherwise
+			blockexchange.apply_player_state(p, player_state, origin)
+			track_player_state(playername, result.schema)
+		end
 	end):catch(function(e)
 		blockexchange.log("error", "provisioning of schematic '" .. schema_uid .. "' failed: " .. tostring(e))
 		core.chat_send_player(playername, "[blockexchange] provisioning failed: " .. tostring(e))

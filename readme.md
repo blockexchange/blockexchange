@@ -156,6 +156,33 @@ If an authentication is provided, the schematic is placed in read/write mode: th
 and the synced region gets autosave enabled, so changes are uploaded automatically.
 The authenticated user has to be the owner of the schematic.
 
+## Player state
+
+With `"save_player_state": true` (read/write mode only) the position, look direction, hotbar slot, inventory and
+area markers of the player are saved to the server every 20 seconds if they changed (setting
+`blockexchange.player_state_interval`), when the player leaves and with **/bx_save_state**.
+Positions are relative to the provisioned schematic and clamped to the area around it.
+A saved state in the `player` field is restored right after the provisioning:
+
+```json
+{
+	"schema_uid": "a681b2e3-f44a-47e5-b862-5c4714709040",
+	"position": { "x": 0, "y": 0, "z": 0 },
+	"token": "<jwt>",
+	"save_player_state": true,
+	"player": {
+		"position": { "x": 1.5, "y": 2, "z": -3 },
+		"yaw": 1.57, "pitch": -0.2,
+		"wield_index": 1,
+		"inventory": { "main": ["default:stone 99", ""] },
+		"worldedit": { "pos1": { "x": 0, "y": 0, "z": 0 }, "pos2": { "x": 9, "y": 9, "z": 9 } }
+	}
+}
+```
+
+This is used by the "Edit Online" client of the blockexchange server, which starts with a fresh world every time
+and writes the config itself. Needs a blockexchange server with api version 1.6 or newer.
+
 ## Mapgen mode
 
 With `"mode": "mapgen"` the schematic is placed chunk by chunk while the map generates, instead of emerging

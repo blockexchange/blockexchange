@@ -45,6 +45,7 @@ if blockexchange.is_online then
 	loadfile(MP.."/api/login.lua")(http, blockexchange.url)
 	loadfile(MP.."/api/token.lua")(http, blockexchange.url)
 	loadfile(MP.."/api/media.lua")(http, blockexchange.url)
+	loadfile(MP.."/api/player_state.lua")(http, blockexchange.url)
 end
 
 -- internal stuff
@@ -101,6 +102,7 @@ if blockexchange.is_online then
 	dofile(MP.."/commands/media.lua")
 	dofile(MP.."/commands/load.lua")
 	dofile(MP.."/commands/bx.lua")
+	dofile(MP.."/player_state.lua")
 	dofile(MP.."/provision_mapgen.lua")
 	dofile(MP.."/provision.lua")
 	dofile(MP.."/sync/push.lua")
@@ -146,6 +148,7 @@ if core.get_modpath("mtt") then
 	dofile(MP .. "/mtt/media_spec.lua")
 	dofile(MP .. "/mtt/provision_spec.lua")
 	dofile(MP .. "/mtt/provision_mapgen_spec.lua")
+	dofile(MP .. "/mtt/player_state_spec.lua")
 	dofile(MP .. "/mtt/sync_store_spec.lua")
 	dofile(MP .. "/mtt/sync_part_spec.lua")
 	dofile(MP .. "/mtt/sync_spec.lua")

@@ -8,3 +8,6 @@ blockexchange.autopull_interval (auto-pull interval) int 60 10
 # waits for remote changes of the synced regions with automatic pulls (long polling, needs api version 1.5),
 # the changes are pulled within seconds instead of the auto-pull interval
 blockexchange.autopull_longpoll (auto-pull long polling) bool true
+# the interval in seconds between the checks for changes of the player state (position, inventory),
+# changes are saved to the server (provisioning with save_player_state only)
+blockexchange.player_state_interval (player state save interval) int 20 5
