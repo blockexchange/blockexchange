@@ -217,6 +217,61 @@ mtt.register("sync: automatic pulls", {
             assert_equal(node_unchanged, "air", "pulled although the batch reported no change")
             assert_equal(get_node(p_batch).name, "default:glass", "not pulled after the batch reported a change")
 
+            -- long polling (api version 1.5)
+            supported = await(blockexchange.api.supports_schema_mtimes_wait())
+            if supported then
+                local schema = await(blockexchange.api.get_schema_by_uid(entry.schema_uid))
+                local unknown_uid = "00000000-0000-0000-0000-000000000000"
+
+                -- outdated known mtime: responds right away
+                local t0 = core.get_us_time()
+                local mtimes
+                mtimes, err = await(blockexchange.api.wait_schema_mtimes({ [entry.schema_uid] = schema.mtime - 1 }, 10))
+                if err then error("wait_schema_mtimes error: " .. tostring(err), 0) end
+                assert_equal(mtimes[entry.schema_uid], schema.mtime, "long poll mtime")
+                assert((core.get_us_time() - t0) < 5 * 1000000, "long poll with outdated mtime waited")
+
+                -- up to date: responds after the wait time with the unchanged mtimes
+                t0 = core.get_us_time()
+                mtimes, err = await(blockexchange.api.wait_schema_mtimes({
+                    [entry.schema_uid] = schema.mtime, [unknown_uid] = 0 }, 1))
+                if err then error("wait_schema_mtimes error: " .. tostring(err), 0) end
+                assert_equal(mtimes[entry.schema_uid], schema.mtime, "long poll mtime after timeout")
+                assert_equal(mtimes[unknown_uid], nil, "long poll mtime of unknown schema")
+                assert((core.get_us_time() - t0) >= 1000000, "long poll did not wait")
+
+                -- worker: a remote change is pulled within seconds (the interval poll isn't due)
+                sync.set_autopull_longpoll(true)
+                sync.set_autopull(entry, "safe")
+                -- let the first background check (triggered by enabling) finish
+                await(sync.autopull_check(entry))
+                local waited_poll = 0
+                while not sync.is_autopull_longpolling(entry.schema_uid) and waited_poll <= 5 do
+                    await(Promise.after(0.2))
+                    waited_poll = waited_poll + 0.2
+                end
+                local longpolling = sync.is_autopull_longpolling(entry.schema_uid)
+                local p_longpoll = vector.add(pos1, {x=8, y=0, z=0})
+                local t_change = core.get_us_time()
+                remote_change(await, token, entry, origin, p_longpoll, "default:glass")
+                local waited_longpoll = 0
+                while (get_node(p_longpoll).name ~= "default:glass" or sync.get_busy(entry))
+                    and waited_longpoll <= 10 do
+                    await(Promise.after(0.2))
+                    waited_longpoll = waited_longpoll + 0.2
+                end
+                local pull_delay = (core.get_us_time() - t_change) / 1000000
+                sync.set_autopull(entry, nil)
+                sync.set_autopull_longpoll(false)
+
+                assert(longpolling, "no long poll request for the synced schema")
+                assert_equal(get_node(p_longpoll).name, "default:glass", "remote change not pulled by the long poll")
+                core.log("action", "[sync_autopull_spec] long poll pulled the remote change after " ..
+                    pull_delay .. " seconds")
+            else
+                core.log("warning", "[sync_autopull_spec] server without schema mtimes long polling, not tested")
+            end
+
             sync.clear()
         end):next(function()
             callback()

@@ -30,3 +30,7 @@ blockexchange.api.supports_chunks = supports_minor_version(2, "chunked downloads
 --- checks if the server supports the schema mtimes batch (api version 1.3 and up)
 -- @return a promise resolving with true or false (one request per schema)
 blockexchange.api.supports_schema_mtimes = supports_minor_version(3, "the schema mtimes batch")
+
+--- checks if the server supports long polling of the schema mtimes (api version 1.5 and up)
+-- @return a promise resolving with true or false (interval polling only)
+blockexchange.api.supports_schema_mtimes_wait = supports_minor_version(5, "schema mtimes long polling")
