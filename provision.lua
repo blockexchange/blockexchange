@@ -18,8 +18,10 @@
 -- * "mapgen": places the schematic chunk by chunk while the map generates (read-only, see provision_mapgen.lua),
 --   the position has to be aligned to the mapgen chunks
 --
--- if authentication is provided the schematic is placed in read/write mode ("emerge" mode only):
--- the player gets logged in and the area is registered as synced region with autosave enabled
+-- "emerge" mode registers the area as synced region with safe auto-pull (remote changes are merged automatically
+-- as long as they don't conflict with local changes), read-only without authentication.
+-- if authentication is provided the schematic is placed in read/write mode:
+-- the player gets logged in and the synced region gets autosave enabled
 
 -- resolves the jwt token from the auth options, returns nil if no authentication is configured
 local function resolve_token(await, opts)
@@ -39,8 +41,8 @@ end
 -- @param schema_uid the uid of the remote schematic
 -- @param origin the lower position to place the schematic at
 -- @param[opt] opts authentication options: token (raw jwt) or username and access_token,
---  if provided the player gets logged in and the area is registered as synced region with autosave enabled
--- @return a promise that resolves with { total_parts = number, sync_id = string|nil }
+--  if provided the player gets logged in and the synced region gets autosave enabled (read/write mode)
+-- @return a promise that resolves with { total_parts = number, sync_id = string }
 function blockexchange.provision(playername, schema_uid, origin, opts)
 	opts = opts or {}
 	-- list of {pos1, pos2} of placed schemaparts in download order
@@ -96,31 +98,29 @@ function blockexchange.provision(playername, schema_uid, origin, opts)
 			error("load error: " .. err, 0)
 		end
 
-		local sync_id
-		if claims then
-			-- read/write mode: replace previously synced regions and register the new one
-			for _, entry in ipairs(blockexchange.sync.get_in_area(origin, pos2)) do
-				blockexchange.sync.remove(entry.id)
-			end
-			local entry = blockexchange.sync.create({
-				schema = schema,
-				owner = claims.username,
-				pos1 = origin,
-				pos2 = pos2,
-				playername = playername,
-				autosave = true,
-				-- schema fetched before the download, changes during the download get pulled later
-				pulled_mtime = schema.mtime
-			})
-			for _, schemapart in ipairs(raw_parts) do
-				blockexchange.sync.set_baseline(entry, schemapart)
-			end
-			sync_id = entry.id
+		-- replace previously synced regions and register the new one (read/write if authenticated)
+		for _, entry in ipairs(blockexchange.sync.get_in_area(origin, pos2)) do
+			blockexchange.sync.remove(entry.id)
+		end
+		local entry = blockexchange.sync.create({
+			schema = schema,
+			owner = claims and claims.username,
+			pos1 = origin,
+			pos2 = pos2,
+			playername = playername,
+			autosave = claims ~= nil,
+			-- keep up with remote changes (auto-pull needs the http api)
+			autopull = blockexchange.is_online and "safe" or nil,
+			-- schema fetched before the download, changes during the download get pulled later
+			pulled_mtime = schema.mtime
+		})
+		for _, schemapart in ipairs(raw_parts) do
+			blockexchange.sync.set_baseline(entry, schemapart)
 		end
 
 		return {
 			total_parts = #placed_parts,
-			sync_id = sync_id
+			sync_id = entry.id
 		}
 	end)
 end

@@ -45,6 +45,9 @@ local function check_read_write(result, playername, schema_uid, origin)
     if not entry.autosave then
         error("autosave not enabled", 0)
     end
+    if entry.autopull ~= "safe" then
+        error("safe auto-pull not enabled", 0)
+    end
     if not blockexchange.sync.can_write(playername, entry) then
         error("synced region not writable", 0)
     end
@@ -87,8 +90,18 @@ mtt.register("provision schematic by uid", {
             -- read-only
             local origin = {x=100, y=30, z=0}
             local result = provision_and_check(await, "provision_ro", schema_uid, origin)
-            if result.sync_id or blockexchange.sync.get_at(origin) then
-                error("synced region registered in read-only mode", 0)
+            local entry = result.sync_id and blockexchange.sync.get(result.sync_id)
+            if not entry or blockexchange.sync.get_at(origin) ~= entry then
+                error("no synced region registered in read-only mode", 0)
+            end
+            if entry.autosave or entry.owner then
+                error("read-only synced region with autosave or owner: " .. dump(entry), 0)
+            end
+            if entry.autopull ~= "safe" then
+                error("safe auto-pull not enabled in read-only mode", 0)
+            end
+            if blockexchange.sync.can_write("provision_ro", entry) then
+                error("read-only synced region writable", 0)
             end
             if blockexchange.get_claims("provision_ro") then
                 error("player logged in in read-only mode", 0)

@@ -143,13 +143,17 @@ to the given position on the first player join:
 
 The download is repeated if the `schema_uid` or `position` changes.
 
+The area is registered as synced region with **safe** auto-pull (see "Sync"): remote changes to the schematic are
+merged automatically as long as they don't conflict with local changes. Without authentication the synced region
+is read-only.
+
 Optional authentication fields:
 
 * `username` and `access_token`: login with an access token (like `/bx_login`)
 * `token`: a raw jwt token
 
 If an authentication is provided, the schematic is placed in read/write mode: the player gets logged in
-and the area is registered as synced region with autosave enabled, so changes are uploaded automatically.
+and the synced region gets autosave enabled, so changes are uploaded automatically.
 The authenticated user has to be the owner of the schematic.
 
 ## Mapgen mode
