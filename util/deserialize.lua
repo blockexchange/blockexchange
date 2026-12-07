@@ -17,9 +17,46 @@ function blockexchange.register_node_deserialize_callback(node_id, fn)
 	deserialization_callbacks[node_id] = fn
 end
 
+-- lbm lookup: nodeid -> list of lbm definitions
+-- used to trigger the lbm actions on freshly placed nodes (the engine doesn't run them on voxelmanip writes)
+local lbms_by_node_id = {}
+
+core.register_on_mods_loaded(function()
+	for _, lbm in ipairs(core.registered_lbms) do
+		local nodenames = lbm.nodenames
+		if type(nodenames) == "string" then
+			nodenames = { nodenames }
+		end
+
+		local node_ids = {} -- set of matching node ids
+		for _, nodename in ipairs(nodenames or {}) do
+			if nodename:sub(1, 6) == "group:" then
+				local group = nodename:sub(7)
+				for name in pairs(core.registered_nodes) do
+					if core.get_item_group(name, group) > 0 then
+						node_ids[core.get_content_id(name)] = true
+					end
+				end
+			elseif core.registered_nodes[nodename] then
+				node_ids[core.get_content_id(nodename)] = true
+			end
+		end
+
+		for node_id in pairs(node_ids) do
+			local list = lbms_by_node_id[node_id]
+			if not list then
+				list = {}
+				lbms_by_node_id[node_id] = list
+			end
+			table_insert(list, lbm)
+		end
+	end
+end)
+
 --- writes the nodes of a schemapart into the data arrays of a voxelmanip
 -- the returned function has to be called after the voxelmanip is written to the map
--- (it places the metadata, placeholders and node timers and runs the deserialization callbacks)
+-- (it places the metadata, placeholders and node timers, runs the deserialization callbacks
+-- and triggers the lbm actions of the placed nodes)
 -- @param area the VoxelArea of the voxelmanip
 -- @param node_data the node id array of the voxelmanip (get_data())
 -- @param node_param1 the param1 array of the voxelmanip (get_light_data())
@@ -33,6 +70,7 @@ end
 function blockexchange.deserialize_part_into(area, node_data, node_param1, node_param2, pos1, pos2, data, metadata)
 
 	local callbacks = {} -- list of {pos, node_id}
+	local lbm_targets = {} -- list of {pos, node_id}
 
 	local mapblock = {
 		node_ids = {},
@@ -105,6 +143,10 @@ function blockexchange.deserialize_part_into(area, node_data, node_param1, node_
 				local pos = { x=x, y=y, z=z }
 				table.insert(callbacks, { pos=pos, node_id=node_id })
 			end
+			if lbms_by_node_id[node_id] then
+				-- register lbm trigger for this node
+				table.insert(lbm_targets, { pos={ x=x, y=y, z=z }, node_id=node_id })
+			end
 		end
 
 		-- place param1 and param2 regardless of known/unknown node
@@ -158,6 +200,32 @@ function blockexchange.deserialize_part_into(area, node_data, node_param1, node_
 			local fn = deserialization_callbacks[cb.node_id]
 			if type(fn) == "function" then
 				fn(cb.pos)
+			end
+		end
+
+		-- trigger the lbm actions, grouped by lbm
+		local lbm_positions = {} -- lbm -> list of pos
+		local lbm_order = {}
+		for _, target in ipairs(lbm_targets) do
+			for _, lbm in ipairs(lbms_by_node_id[target.node_id]) do
+				local list = lbm_positions[lbm]
+				if not list then
+					list = {}
+					lbm_positions[lbm] = list
+					table_insert(lbm_order, lbm)
+				end
+				table_insert(list, target.pos)
+			end
+		end
+		for _, lbm in ipairs(lbm_order) do
+			local positions = lbm_positions[lbm]
+			if type(lbm.bulk_action) == "function" then
+				lbm.bulk_action(positions, 0)
+			elseif type(lbm.action) == "function" then
+				for _, pos in ipairs(positions) do
+					-- fetch the node freshly, previous actions may have changed it
+					lbm.action(pos, core.get_node(pos), 0)
+				end
 			end
 		end
 	end

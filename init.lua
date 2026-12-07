@@ -136,6 +136,7 @@ end
 -- testing
 if core.get_modpath("mtt") then
 	dofile(MP .. "/mtt/serialize_spec.lua")
+	dofile(MP .. "/mtt/lbm_spec.lua")
 	dofile(MP .. "/mtt/token_spec.lua")
 	dofile(MP .. "/mtt/clip_area_spec.lua")
 	dofile(MP .. "/mtt/get_base_pos_spec.lua")
