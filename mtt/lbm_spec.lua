@@ -25,8 +25,8 @@ core.register_lbm({
     end
 })
 
--- 2x2x2
-local pos1 = {x=10,y=0,z=0}
+-- 2x2x2, away from the other test areas: the leftover test nodes would end up in their schematics
+local pos1 = {x=700,y=0,z=0}
 local pos2 = vector.add(pos1, 1)
 
 mtt.emerge_area(pos1, pos2)

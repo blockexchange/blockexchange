@@ -53,7 +53,14 @@ mtt.register("remote save test", {
             local zip = mtzip.unzip(zipfile)
             local mods = core.parse_json(zip:get("mods.json"))
             zipfile:close()
-            if type(mods) ~= "table" or mods[1] ~= "default" then
+            -- the list order is undefined (built with pairs())
+            local has_default = false
+            for _, modname in ipairs(type(mods) == "table" and mods or {}) do
+                if modname == "default" then
+                    has_default = true
+                end
+            end
+            if not has_default then
                 error("unexpected mods.json content: " .. dump(mods), 0)
             end
 
