@@ -264,6 +264,7 @@ core.register_on_joinplayer(function(player)
 	end
 
 	in_progress = true
+	blockexchange.apply_player_state(player, player_state, origin)
 	blockexchange.provision(playername, schema_uid, origin, auth_opts):next(function(result)
 		blockexchange.mod_storage:set_string(storage_key, storage_value)
 		blockexchange.log("action", "provisioned schematic '" .. schema_uid .. "' with " .. result.total_parts .. " parts")
@@ -271,8 +272,6 @@ core.register_on_joinplayer(function(player)
 
 		local p = core.get_player_by_name(playername)
 		if p then
-			-- restore the saved state first, the tracking would overwrite it with the spawn position otherwise
-			blockexchange.apply_player_state(p, player_state, origin)
 			track_player_state(playername, result.schema)
 		end
 	end):catch(function(e)
